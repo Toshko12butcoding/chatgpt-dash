@@ -9,11 +9,14 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>ChatGPTDash</AssemblyName>
     <RootNamespace>ChatGPTDash</RootNamespace>
-    <Version>2.0.0</Version>
+    <Version>2.0.2</Version>
     <Authors>ChatGPT Dash</Authors>
     <Description>A rhythm platformer with a playable level editor.</Description>
   </PropertyGroup>
   <ItemGroup>
-    <Content Include="Levels\**\*.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Levels\**\*.json">
+      <LogicalName>ChatGPTDash.Levels.%(Filename)%(Extension)</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
 </Project>
+
