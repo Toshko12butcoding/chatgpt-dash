@@ -1,0 +1,48 @@
+name: Build and publish ChatGPT Dash
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publish standalone Windows app
+        shell: pwsh
+        run: >-
+          dotnet publish .\WaveShift.csproj --configuration Release --runtime win-x64
+          --self-contained true -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None
+          -p:DebugSymbols=false --output .\dist
+
+      - name: Package main levels
+        shell: pwsh
+        run: Compress-Archive -Path .\Levels\*.cgdash.json -DestinationPath .\dist\ChatGPTDash-Main-Levels.zip -Force
+
+      - name: Create or update release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: v2.0.2
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:RELEASE_TAG .\dist\ChatGPTDash.exe .\dist\ChatGPTDash-Main-Levels.zip --clobber --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $env:RELEASE_TAG .\dist\ChatGPTDash.exe .\dist\ChatGPTDash-Main-Levels.zip --title 'ChatGPT Dash 2.0.2' --notes 'Standalone build with embedded main levels, solid Cube block landings, and Main Menu / Next Level options after clearing a main level.' --target $env:GITHUB_SHA --repo $env:GITHUB_REPOSITORY
+          }
+
