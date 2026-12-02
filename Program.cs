@@ -142,7 +142,7 @@ internal sealed class GameForm : Form
         foreach (Gate gate in gates)
         {
             float screenX = PlayerX + gate.X - distance;
-            if (screenX < PlayerX - 54 || screenX > PlayerX + 54) continue;
+            if (screenX > PlayerX + PlayerRadius || screenX + 67f < PlayerX - PlayerRadius) continue;
             float gapCenter = h * 0.5f + gate.GapCenter * (260f * scaleY);
             float gap = gate.GapHeight * scaleY;
             float gapTop = gapCenter - gap * 0.5f;
@@ -177,6 +177,8 @@ internal sealed class GameForm : Form
         mode = GameMode.Crashed;
         holding = false;
         flash = 0.85f;
+        best = Math.Max(best, Math.Clamp(distance / WorldLength * 100f, 0f, 100f));
+        SaveRecord();
         if (soundOn) SystemSounds.Hand.Play();
         for (int i = 0; i < 36; i++)
         {
