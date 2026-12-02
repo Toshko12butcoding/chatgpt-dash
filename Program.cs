@@ -25,7 +25,7 @@ internal sealed class DashForm : Form
     private const float PlayerSize = 18f;
     private const float GroundY = 700f;
     private const float CeilingY = 100f;
-    private const string DownloadUrl = "https://github.com/Toshko12butcoding/wave-shift/releases/latest/download/ChatGPTDash-Main-Levels.zip";
+    private const string DownloadUrl = "https://github.com/Toshko12butcoding/chatgpt-dash/releases/latest/download/ChatGPTDash-Main-Levels.zip";
     private const string LevelExtension = ".cgdash.json";
 
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 16 };

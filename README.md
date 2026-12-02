@@ -4,7 +4,7 @@ ChatGPT Dash is a small Windows rhythm platformer with a built-in level editor. 
 
 ## Downloads
 
-Download the Windows app and the main level pack from the [GitHub Releases page](https://github.com/Toshko12butcoding/wave-shift/releases/latest). The app also has a **Download Main Levels** button. Main level files are JSON files with the `.cgdash.json` extension.
+Download the Windows app and the main level pack from the [GitHub Releases page](https://github.com/Toshko12butcoding/chatgpt-dash/releases/latest). The app also has a **Download Main Levels** button. Main level files are JSON files with the `.cgdash.json` extension.
 
 ## Make and share a level
 
