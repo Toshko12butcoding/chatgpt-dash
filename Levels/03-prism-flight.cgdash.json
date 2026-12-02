@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "name": "Prism Flight",
+  "creator": "ChatGPT Dash",
+  "length": 7900,
+  "startMode": "Ship",
+  "startY": 400,
+  "backgroundColor": "#091A25",
+  "trailColor": "#66F2C2",
+  "objects": [
+    { "type": "Gate", "x": 760, "y": 360, "width": 74, "height": 315, "value": "" },
+    { "type": "Gate", "x": 1260, "y": 485, "width": 74, "height": 305, "value": "" },
+    { "type": "ColorTrigger", "x": 1650, "y": 400, "width": 42, "height": 140, "value": "#57AAFF" },
+    { "type": "Gate", "x": 1930, "y": 350, "width": 74, "height": 300, "value": "" },
+    { "type": "ModePortal", "x": 2400, "y": 400, "width": 48, "height": 150, "value": "Wave" },
+    { "type": "Gate", "x": 2900, "y": 455, "width": 70, "height": 275, "value": "" },
+    { "type": "Gate", "x": 3420, "y": 335, "width": 70, "height": 275, "value": "" },
+    { "type": "ColorTrigger", "x": 3800, "y": 400, "width": 42, "height": 140, "value": "#F779D8" },
+    { "type": "ModePortal", "x": 4050, "y": 400, "width": 48, "height": 150, "value": "Spider" },
+    { "type": "Spike", "x": 4850, "y": 668, "width": 62, "height": 52, "value": "" },
+    { "type": "Spike", "x": 5280, "y": 668, "width": 62, "height": 52, "value": "" },
+    { "type": "ModePortal", "x": 5700, "y": 400, "width": 48, "height": 150, "value": "Cube" },
+    { "type": "Block", "x": 6350, "y": 650, "width": 80, "height": 100, "value": "" },
+    { "type": "Spike", "x": 6800, "y": 668, "width": 58, "height": 48, "value": "" },
+    { "type": "ColorTrigger", "x": 7250, "y": 400, "width": 42, "height": 140, "value": "#FFCE5D" }
+  ]
+}

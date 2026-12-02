@@ -2,8 +2,9 @@ using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Media;
+using System.Text.Json;
 
-namespace WaveShift;
+namespace ChatGPTDash;
 
 internal static class Program
 {
@@ -11,256 +12,468 @@ internal static class Program
     private static void Main()
     {
         ApplicationConfiguration.Initialize();
-        Application.Run(new GameForm());
+        Application.Run(new DashForm());
     }
 }
 
-internal enum GameMode { Title, Playing, Crashed, Paused, Won }
+internal enum AppScreen { Home, Levels, Editor, Customize, Playing, Paused, Crashed, Won }
 
-internal sealed class Gate
+internal sealed class DashForm : Form
 {
-    public float X { get; init; }
-    public float GapCenter { get; init; }
-    public float GapHeight { get; init; }
-    public string Label { get; init; } = "";
-}
-
-internal sealed class GameForm : Form
-{
-    private readonly System.Windows.Forms.Timer timer = new() { Interval = 16 };
-    private readonly Stopwatch clock = Stopwatch.StartNew();
-    private readonly Random random = new(25);
-    private readonly List<Gate> gates = new();
-    private readonly List<Spark> sparks = new();
-    private readonly float[] stars = new float[72];
-    private readonly float[] starY = new float[72];
-    private readonly long seed = DateTime.UtcNow.Ticks;
-    private GameMode mode = GameMode.Title;
-    private bool holding;
-    private bool soundOn = true;
-    private float waveY;
-    private float distance;
-    private float runTime;
-    private float best;
-    private float flash;
-    private int trailTick;
-    private readonly PointF[] trail = new PointF[18];
-    private readonly Font ui = new("Segoe UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
-    private readonly Font small = new("Segoe UI", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font heading = new("Segoe UI", 26f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font big = new("Segoe UI", 54f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private readonly Font logoFont = new("Segoe UI", 72f, FontStyle.Bold, GraphicsUnit.Pixel);
-    private const float PlayerX = 270f;
+    private const float PlayerX = 255f;
     private const float WorldSpeed = 360f;
-    private const float WaveSpeed = 305f;
-    private const float PlayerRadius = 11f;
-    private const float WorldLength = 7800f;
-    private const string SaveFile = "record.txt";
+    private const float PlayerSize = 18f;
+    private const float GroundY = 700f;
+    private const float CeilingY = 100f;
+    private const string DownloadUrl = "https://github.com/Toshko12butcoding/wave-shift/releases/latest/download/ChatGPTDash-Main-Levels.zip";
+    private const string LevelExtension = ".cgdash.json";
 
-    public GameForm()
+    private readonly System.Windows.Forms.Timer timer = new() { Interval = 16 };
+    private readonly Random random = new();
+    private readonly Dictionary<string, RectangleF> buttons = new();
+    private readonly List<LevelEntry> levels = new();
+    private readonly List<TrailPoint> trail = new();
+    private readonly HashSet<LevelObject> firedTriggers = new();
+    private readonly List<Spark> sparks = new();
+    private readonly Font small = new("Segoe UI", 10f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font body = new("Segoe UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
+    private readonly Font title = new("Segoe UI", 66f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font h2 = new("Segoe UI", 31f, FontStyle.Bold, GraphicsUnit.Pixel);
+    private readonly Font tiny = new("Segoe UI", 9f, FontStyle.Bold, GraphicsUnit.Pixel);
+
+    private AppScreen screen = AppScreen.Home;
+    private AppScreen pauseReturn = AppScreen.Playing;
+    private LevelData currentLevel = new();
+    private PlayerSettings settings = new();
+    private string? currentPath;
+    private bool editingBuiltIn;
+    private bool playtest;
+    private bool holding;
+    private bool pressEdge;
+    private bool grounded;
+    private bool gravityFlipped;
+    private bool soundOn = true;
+    private EditorTool editorTool = EditorTool.Select;
+    private LevelObject? selectedObject;
+    private bool draggingObject;
+    private float editorScroll;
+    private int levelScroll;
+    private float distance;
+    private float playerY;
+    private float playerVelocity;
+    private float flash;
+    private Color trailColor = Color.FromArgb(56, 223, 255);
+    private Color iconColor = Color.FromArgb(234, 251, 255);
+    private PlayerMode currentMode;
+
+    public DashForm()
     {
-        Text = "Wave Shift";
+        Text = "ChatGPT Dash";
         ClientSize = new Size(1280, 800);
-        MinimumSize = new Size(900, 600);
+        MinimumSize = new Size(1120, 700);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(7, 10, 23);
         DoubleBuffered = true;
         KeyPreview = true;
-        FormBorderStyle = FormBorderStyle.Sizable;
-        MaximizeBox = true;
         Icon = SystemIcons.Application;
-        LoadRecord();
-        BuildLevel();
-        for (int i = 0; i < stars.Length; i++)
-        {
-            stars[i] = random.NextSingle() * 1.15f;
-            starY[i] = random.NextSingle();
-        }
-        ResetTrail();
+
+        LoadSettings();
+        LoadLevels();
         timer.Tick += (_, _) => TickFrame();
         timer.Start();
         KeyDown += HandleKeyDown;
         KeyUp += HandleKeyUp;
         MouseDown += HandleMouseDown;
         MouseUp += HandleMouseUp;
-        MouseMove += (_, _) => { if (mode is GameMode.Title or GameMode.Crashed or GameMode.Won) Invalidate(); };
-        Deactivate += (_, _) => { holding = false; if (mode == GameMode.Playing) mode = GameMode.Paused; };
-        FormClosed += (_, _) => SaveRecord();
-    }
-
-    private void BuildLevel()
-    {
-        gates.Clear();
-        float[] centers = [355, 485, 330, 515, 385, 470, 315, 500, 365, 485, 330, 445, 355, 505, 390, 475];
-        float x = 690;
-        for (int i = 0; i < centers.Length; i++)
+        MouseMove += HandleMouseMove;
+        MouseWheel += HandleMouseWheel;
+        Deactivate += (_, _) =>
         {
-            float gap = i < 3 ? 300f : 270f;
-            float center = centers[i];
-            float normalized = (center - 400f) / 300f;
-            gates.Add(new Gate { X = x, GapCenter = normalized, GapHeight = gap, Label = i % 2 == 0 ? "SHIFT" : "FLOW" });
-            x += i < 3 ? 520f : 490f;
-        }
-        // The last section has a clear finish tunnel and enough room for a final recovery.
+            holding = false;
+            if (screen == AppScreen.Playing) PauseGame();
+        };
+        FormClosed += (_, _) => SaveSettings();
     }
 
-    private void TickFrame()
-    {
-        float dt = Math.Min(0.035f, (float)timer.Interval / 1000f);
-        float w = ClientSize.Width;
-        float h = ClientSize.Height;
-        flash = Math.Max(0, flash - dt * 1.8f);
-        if (mode == GameMode.Playing)
-        {
-            runTime += dt;
-            distance += WorldSpeed * dt;
-            waveY += (holding ? -WaveSpeed : WaveSpeed) * dt;
-            trail[trailTick++ % trail.Length] = new PointF(PlayerX, waveY);
-            CheckCollision(w, h);
-            if (distance >= WorldLength && mode == GameMode.Playing) WinRun();
-            if (mode == GameMode.Playing)
-                foreach (var s in sparks) s.Update(dt);
-        }
-        else if (mode == GameMode.Crashed)
-        {
-            foreach (var s in sparks) s.Update(dt);
-        }
-        Invalidate();
-    }
+    private static string UserRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ChatGPTDash");
+    private static string UserLevelsDirectory => Path.Combine(UserRoot, "Levels");
+    private static string SettingsPath => Path.Combine(UserRoot, "settings.json");
 
-    private void CheckCollision(float w, float h)
-    {
-        float top = SafeTop(h);
-        float bottom = SafeBottom(h);
-        if (waveY - PlayerRadius <= top || waveY + PlayerRadius >= bottom)
-        {
-            Crash();
-            return;
-        }
-
-        float scaleY = h / 800f;
-        foreach (Gate gate in gates)
-        {
-            float screenX = PlayerX + gate.X - distance;
-            if (screenX > PlayerX + PlayerRadius || screenX + 67f < PlayerX - PlayerRadius) continue;
-            float gapCenter = h * 0.5f + gate.GapCenter * (260f * scaleY);
-            float gap = gate.GapHeight * scaleY;
-            float gapTop = gapCenter - gap * 0.5f;
-            float gapBottom = gapCenter + gap * 0.5f;
-            if (waveY - PlayerRadius < gapTop || waveY + PlayerRadius > gapBottom)
-            {
-                Crash();
-                return;
-            }
-        }
-    }
-
-    private float SafeTop(float h) => Math.Max(72f, h * 0.105f);
-    private float SafeBottom(float h) => Math.Min(h - 70f, h * 0.895f);
-
-    private void StartRun()
-    {
-        mode = GameMode.Playing;
-        holding = false;
-        distance = 0;
-        runTime = 0;
-        flash = 0;
-        waveY = ClientSize.Height * 0.5f;
-        sparks.Clear();
-        ResetTrail();
-        Focus();
-    }
-
-    private void Crash()
-    {
-        if (mode != GameMode.Playing) return;
-        mode = GameMode.Crashed;
-        holding = false;
-        flash = 0.85f;
-        best = Math.Max(best, Math.Clamp(distance / WorldLength * 100f, 0f, 100f));
-        SaveRecord();
-        if (soundOn) SystemSounds.Hand.Play();
-        for (int i = 0; i < 36; i++)
-        {
-            double a = random.NextDouble() * Math.PI * 2;
-            float speed = 80 + random.NextSingle() * 330;
-            sparks.Add(new Spark(PlayerX, waveY, (float)Math.Cos(a) * speed, (float)Math.Sin(a) * speed, random.Next(3, 8), random.Next(18, 45)));
-        }
-    }
-
-    private void WinRun()
-    {
-        mode = GameMode.Won;
-        holding = false;
-        best = Math.Max(best, 100f);
-        SaveRecord();
-        if (soundOn) SystemSounds.Asterisk.Play();
-    }
-
-    private void LoadRecord()
+    private void LoadSettings()
     {
         try
         {
-            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WaveShift", SaveFile);
-            if (File.Exists(path) && float.TryParse(File.ReadAllText(path), out float saved)) best = Math.Clamp(saved, 0, 100);
+            if (File.Exists(SettingsPath))
+                settings = JsonSerializer.Deserialize<PlayerSettings>(File.ReadAllText(SettingsPath), LevelData.JsonOptions) ?? new PlayerSettings();
         }
-        catch { best = 0; }
+        catch { settings = new PlayerSettings(); }
+        iconColor = ReadColor(settings.IconColor, Color.FromArgb(234, 251, 255));
     }
 
-    private void SaveRecord()
+    private void SaveSettings()
     {
         try
         {
-            string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WaveShift");
-            Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, SaveFile), best.ToString("0.##"));
+            Directory.CreateDirectory(UserRoot);
+            settings.IconColor = ColorTranslator.ToHtml(iconColor);
+            File.WriteAllText(SettingsPath, JsonSerializer.Serialize(settings, LevelData.JsonOptions));
         }
         catch { }
     }
 
-    private void ResetTrail()
+    private void LoadLevels()
     {
-        for (int i = 0; i < trail.Length; i++) trail[i] = new PointF(PlayerX, ClientSize.Height * 0.5f);
-        trailTick = 0;
+        levels.Clear();
+        AddLevelFiles(Path.Combine(AppContext.BaseDirectory, "Levels"), true);
+        AddLevelFiles(UserLevelsDirectory, false);
+        if (levels.Count == 0) levels.Add(new LevelEntry(CreateBlankLevel(), "", false));
     }
 
-    private void HandleKeyDown(object? sender, KeyEventArgs e)
+    private void AddLevelFiles(string directory, bool builtIn)
     {
-        if (e.KeyCode == Keys.Escape)
+        if (!Directory.Exists(directory)) return;
+        try
         {
-            if (mode == GameMode.Playing) { mode = GameMode.Paused; holding = false; }
-            else if (mode == GameMode.Paused) mode = GameMode.Playing;
-            e.Handled = true;
-            return;
+            foreach (string path in Directory.GetFiles(directory, "*" + LevelExtension).OrderBy(p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    LevelData? level = JsonSerializer.Deserialize<LevelData>(File.ReadAllText(path), LevelData.JsonOptions);
+                    if (level is null) continue;
+                    level.Validate();
+                    levels.Add(new LevelEntry(level, path, builtIn));
+                }
+                catch { }
+            }
         }
-        if (e.KeyCode is Keys.Space or Keys.Up or Keys.W)
+        catch { }
+    }
+
+    private static LevelData CreateBlankLevel() => new()
+    {
+        Name = "Untitled Level",
+        Creator = "Player",
+        Length = 6200,
+        StartMode = PlayerMode.Wave,
+        StartY = 400,
+        BackgroundColor = "#0B1022",
+        TrailColor = "#38DFFF"
+    };
+
+    private void StartLevel(LevelData level, string? path, bool isBuiltIn, bool isPlaytest)
+    {
+        currentLevel = level.Clone();
+        currentPath = path;
+        editingBuiltIn = isBuiltIn;
+        playtest = isPlaytest;
+        currentLevel.Validate();
+        distance = 0;
+        playerY = currentLevel.StartY;
+        playerVelocity = 0;
+        grounded = (currentLevel.StartMode is PlayerMode.Cube or PlayerMode.Spider) && playerY >= GroundY - 80;
+        gravityFlipped = false;
+        holding = false;
+        pressEdge = false;
+        firedTriggers.Clear();
+        trail.Clear();
+        sparks.Clear();
+        currentMode = currentLevel.StartMode;
+        trailColor = ReadColor(settings.TrailColor, ReadColor(currentLevel.TrailColor, Color.FromArgb(56, 223, 255)));
+        screen = AppScreen.Playing;
+        Focus();
+    }
+
+    private void BeginNewEditor()
+    {
+        currentLevel = CreateBlankLevel();
+        currentPath = null;
+        editingBuiltIn = false;
+        playtest = false;
+        selectedObject = null;
+        editorScroll = 0;
+        editorTool = EditorTool.Select;
+        screen = AppScreen.Editor;
+        Focus();
+    }
+
+    private void OpenLevel()
+    {
+        using OpenFileDialog dialog = new()
         {
-            if (mode == GameMode.Title) StartRun();
-            else if (mode is GameMode.Crashed or GameMode.Won) StartRun();
-            else if (mode == GameMode.Paused) mode = GameMode.Playing;
-            if (mode == GameMode.Playing) holding = true;
-            e.Handled = true;
+            Title = "Open a ChatGPT Dash level",
+            Filter = "ChatGPT Dash level (*.cgdash.json)|*.cgdash.json|JSON level (*.json)|*.json|All files (*.*)|*.*",
+            InitialDirectory = Directory.Exists(UserLevelsDirectory) ? UserLevelsDirectory : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            LevelData level = JsonSerializer.Deserialize<LevelData>(File.ReadAllText(dialog.FileName), LevelData.JsonOptions)
+                              ?? throw new InvalidDataException("The selected file does not contain a level.");
+            level.Validate();
+            currentLevel = level;
+            currentPath = dialog.FileName;
+            editingBuiltIn = false;
+            selectedObject = null;
+            screen = AppScreen.Editor;
+            Focus();
         }
-        if (e.KeyCode == Keys.M) { soundOn = !soundOn; e.Handled = true; }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not open this level. Check the file format and try again.\n\n" + ex.Message,
+                "ChatGPT Dash", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
-    private void HandleKeyUp(object? sender, KeyEventArgs e)
+    private void SaveLevel()
     {
-        if (e.KeyCode is Keys.Space or Keys.Up or Keys.W) holding = false;
+        string? target = !editingBuiltIn && !string.IsNullOrWhiteSpace(currentPath) ? currentPath : null;
+        if (target is null)
+        {
+            Directory.CreateDirectory(UserLevelsDirectory);
+            using SaveFileDialog dialog = new()
+            {
+                Title = "Save a shareable ChatGPT Dash level",
+                Filter = "ChatGPT Dash level (*.cgdash.json)|*.cgdash.json|JSON file (*.json)|*.json",
+                DefaultExt = "cgdash.json",
+                AddExtension = false,
+                InitialDirectory = UserLevelsDirectory,
+                FileName = SafeFileName(currentLevel.Name) + LevelExtension
+            };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            target = dialog.FileName;
+        }
+        try
+        {
+            currentLevel.Validate();
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllText(target, JsonSerializer.Serialize(currentLevel, LevelData.JsonOptions));
+            currentPath = target;
+            editingBuiltIn = false;
+            LoadLevels();
+            MessageBox.Show(this, "Level saved. Share the .cgdash.json file so someone else can open, edit, and play it.",
+                "ChatGPT Dash", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not save this level.\n\n" + ex.Message, "ChatGPT Dash", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
-    private void HandleMouseDown(object? sender, MouseEventArgs e)
+    private static string SafeFileName(string name)
     {
-        if (e.Button != MouseButtons.Left) return;
-        if (mode is GameMode.Title or GameMode.Crashed or GameMode.Won) StartRun();
-        if (mode == GameMode.Playing) holding = true;
+        string invalid = new(Path.GetInvalidFileNameChars());
+        string safe = new string(name.Select(ch => invalid.Contains(ch) ? '-' : ch).ToArray()).Trim();
+        return string.IsNullOrWhiteSpace(safe) ? "Untitled-Level" : safe;
+    }
+
+    private void RenameLevel()
+    {
+        using Form dialog = new()
+        {
+            Text = "Level name",
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterParent,
+            ClientSize = new Size(390, 125),
+            MinimizeBox = false,
+            MaximizeBox = false
+        };
+        TextBox box = new() { Text = currentLevel.Name, Left = 18, Top = 18, Width = 350 };
+        Button ok = new() { Text = "Save name", Left = 262, Top = 63, Width = 106, DialogResult = DialogResult.OK };
+        dialog.Controls.Add(box);
+        dialog.Controls.Add(ok);
+        dialog.AcceptButton = ok;
+        if (dialog.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(box.Text))
+        {
+            string value = box.Text.Trim();
+            currentLevel.Name = value[..Math.Min(60, value.Length)];
+        }
+    }
+
+    private void DownloadLevels()
+    {
+        try { Process.Start(new ProcessStartInfo(DownloadUrl) { UseShellExecute = true }); }
+        catch { MessageBox.Show(this, "Open the ChatGPT Dash GitHub Releases page to download the main level pack.", "ChatGPT Dash"); }
+    }
+
+    private void PauseGame()
+    {
+        if (screen != AppScreen.Playing) return;
+        pauseReturn = AppScreen.Playing;
+        screen = AppScreen.Paused;
+        holding = false;
+    }
+
+    private void RestartLevel() => StartLevel(currentLevel, currentPath, editingBuiltIn, playtest);
+
+    private void TickFrame()
+    {
+        float dt = Math.Min(0.035f, timer.Interval / 1000f);
+        flash = Math.Max(0, flash - dt * 1.7f);
+        if (screen == AppScreen.Playing)
+        {
+            distance += WorldSpeed * dt;
+            TriggerObjects();
+            UpdatePlayer(dt);
+            AddTrailPoint();
+            CheckCollisions();
+            if (screen == AppScreen.Playing && distance >= currentLevel.Length) FinishLevel();
+        }
+        if (screen is AppScreen.Crashed or AppScreen.Playing)
+        {
+            foreach (Spark spark in sparks) spark.Update(dt);
+            sparks.RemoveAll(s => s.Life <= 0);
+        }
         Invalidate();
     }
 
-    private void HandleMouseUp(object? sender, MouseEventArgs e)
+    private void UpdatePlayer(float dt)
     {
-        if (e.Button != MouseButtons.Left) return;
+        switch (currentMode)
+        {
+            case PlayerMode.Wave:
+                // Equal forward and vertical speed make the two wave directions meet at a right angle.
+                playerY += (holding ? -WorldSpeed : WorldSpeed) * dt;
+                break;
+            case PlayerMode.Cube:
+                if (pressEdge && grounded)
+                {
+                    playerVelocity = -570f;
+                    grounded = false;
+                }
+                playerVelocity += 1550f * dt;
+                playerY += playerVelocity * dt;
+                if (playerY >= GroundY - PlayerSize)
+                {
+                    playerY = GroundY - PlayerSize;
+                    playerVelocity = 0;
+                    grounded = true;
+                }
+                else grounded = false;
+                if (playerY <= CeilingY + PlayerSize) { playerY = CeilingY + PlayerSize; playerVelocity = Math.Max(0, playerVelocity); }
+                break;
+            case PlayerMode.Ship:
+                playerVelocity += (holding ? -780f : 930f) * dt;
+                playerVelocity = Math.Clamp(playerVelocity, -470f, 470f);
+                playerY += playerVelocity * dt;
+                break;
+            case PlayerMode.Spider:
+                if (pressEdge)
+                {
+                    gravityFlipped = !gravityFlipped;
+                    playerVelocity = 0;
+                    playerY = gravityFlipped ? CeilingY + PlayerSize : GroundY - PlayerSize;
+                    grounded = true;
+                }
+                else
+                {
+                    playerVelocity += (gravityFlipped ? -1900f : 1900f) * dt;
+                    playerY += playerVelocity * dt;
+                    if (gravityFlipped && playerY <= CeilingY + PlayerSize)
+                    {
+                        playerY = CeilingY + PlayerSize;
+                        playerVelocity = 0;
+                        grounded = true;
+                    }
+                    else if (!gravityFlipped && playerY >= GroundY - PlayerSize)
+                    {
+                        playerY = GroundY - PlayerSize;
+                        playerVelocity = 0;
+                        grounded = true;
+                    }
+                    else grounded = false;
+                }
+                break;
+        }
+        pressEdge = false;
+    }
+
+    private void TriggerObjects()
+    {
+        foreach (LevelObject obj in currentLevel.Objects)
+        {
+            if (firedTriggers.Contains(obj) || distance < obj.X) continue;
+            if (obj.Type == LevelObjectType.ColorTrigger)
+            {
+                trailColor = ReadColor(obj.Value, trailColor);
+                firedTriggers.Add(obj);
+            }
+            else if (obj.Type == LevelObjectType.ModePortal && Enum.TryParse(obj.Value, true, out PlayerMode newMode))
+            {
+                currentMode = newMode;
+                playerVelocity = 0;
+                grounded = false;
+                gravityFlipped = false;
+                if (currentMode is PlayerMode.Cube or PlayerMode.Spider)
+                {
+                    playerY = GroundY - PlayerSize;
+                    grounded = true;
+                }
+                firedTriggers.Add(obj);
+            }
+        }
+    }
+
+    private void AddTrailPoint()
+    {
+        trail.Add(new TrailPoint(distance, playerY));
+        if (trail.Count > 72) trail.RemoveAt(0);
+    }
+
+    private void CheckCollisions()
+    {
+        if ((currentMode is PlayerMode.Wave or PlayerMode.Ship) && (playerY < CeilingY + PlayerSize || playerY > GroundY - PlayerSize))
+        {
+            Crash();
+            return;
+        }
+        if (currentMode == PlayerMode.Spider && (playerY < CeilingY + PlayerSize - 2 || playerY > GroundY - PlayerSize + 2))
+        {
+            Crash();
+            return;
+        }
+        foreach (LevelObject obj in currentLevel.Objects)
+        {
+            float screenX = PlayerX + obj.X - distance;
+            if (Math.Abs(screenX - PlayerX) > obj.Width * 0.5f + PlayerSize) continue;
+            switch (obj.Type)
+            {
+                case LevelObjectType.Block:
+                    if (Math.Abs(playerY - obj.Y) < obj.Height * 0.5f + PlayerSize * 0.65f) { Crash(); return; }
+                    break;
+                case LevelObjectType.Spike:
+                    float nx = Math.Abs(PlayerX - screenX) / Math.Max(1f, obj.Width * 0.5f);
+                    float spikeHalf = Math.Max(0, 1f - nx) * obj.Height * 0.5f;
+                    if (Math.Abs(playerY - obj.Y) < spikeHalf + PlayerSize * 0.5f) { Crash(); return; }
+                    break;
+                case LevelObjectType.Gate:
+                    float gapTop = obj.Y - obj.Height * 0.5f;
+                    float gapBottom = obj.Y + obj.Height * 0.5f;
+                    if (playerY - PlayerSize < gapTop || playerY + PlayerSize > gapBottom) { Crash(); return; }
+                    break;
+            }
+        }
+    }
+
+    private void Crash()
+    {
+        if (screen != AppScreen.Playing) return;
+        screen = AppScreen.Crashed;
         holding = false;
+        flash = 0.8f;
+        if (soundOn) SystemSounds.Hand.Play();
+        for (int i = 0; i < 32; i++)
+        {
+            double a = random.NextDouble() * Math.PI * 2;
+            float speed = 80 + random.NextSingle() * 300;
+            sparks.Add(new Spark(PlayerX, playerY, (float)Math.Cos(a) * speed, (float)Math.Sin(a) * speed, random.Next(3, 8), 0.8f + random.NextSingle()));
+        }
+    }
+
+    private void FinishLevel()
+    {
+        screen = AppScreen.Won;
+        holding = false;
+        if (soundOn) SystemSounds.Asterisk.Play();
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -270,282 +483,447 @@ internal sealed class GameForm : Form
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        float w = ClientSize.Width, h = ClientSize.Height;
-        DrawBackground(g, w, h);
-
-        if (mode == GameMode.Title) DrawTitle(g, w, h);
-        else
+        buttons.Clear();
+        DrawBackground(g, ClientSize.Width, ClientSize.Height);
+        switch (screen)
         {
-            DrawPlayfield(g, w, h);
-            if (mode == GameMode.Crashed) DrawCrash(g, w, h);
-            if (mode == GameMode.Paused) DrawPause(g, w, h);
-            if (mode == GameMode.Won) DrawWin(g, w, h);
+            case AppScreen.Home: DrawHome(g); break;
+            case AppScreen.Levels: DrawLevels(g); break;
+            case AppScreen.Editor: DrawEditor(g); break;
+            case AppScreen.Customize: DrawCustomize(g); break;
+            case AppScreen.Playing: DrawGame(g); break;
+            case AppScreen.Paused: DrawGame(g); DrawPause(g); break;
+            case AppScreen.Crashed: DrawGame(g); DrawCrash(g); break;
+            case AppScreen.Won: DrawGame(g); DrawWin(g); break;
         }
-        if (flash > 0) using (SolidBrush b = new(Color.FromArgb((int)(flash * 95), 255, 75, 120))) g.FillRectangle(b, ClientRectangle);
+        if (flash > 0) using (SolidBrush b = new(Color.FromArgb((int)(flash * 75), 255, 74, 113))) g.FillRectangle(b, ClientRectangle);
     }
 
     private void DrawBackground(Graphics g, float w, float h)
     {
-        using (var bg = new LinearGradientBrush(new RectangleF(0, 0, w, h), Color.FromArgb(11, 17, 40), Color.FromArgb(5, 8, 20), 90f)) g.FillRectangle(bg, 0, 0, w, h);
-        using (var glow = new SolidBrush(Color.FromArgb(24, 0, 226, 255))) g.FillEllipse(glow, w * 0.53f, -h * 0.44f, w * 0.65f, h * 0.78f);
-        using (var glow = new SolidBrush(Color.FromArgb(15, 173, 79, 255))) g.FillEllipse(glow, -w * 0.35f, h * 0.52f, w * 0.8f, h * 0.72f);
+        Color baseColor = screen is AppScreen.Playing or AppScreen.Paused or AppScreen.Crashed or AppScreen.Won
+            ? ReadColor(currentLevel.BackgroundColor, Color.FromArgb(10, 15, 33))
+            : Color.FromArgb(9, 14, 31);
+        using (var b = new LinearGradientBrush(new RectangleF(0, 0, w, h), baseColor, Color.FromArgb(4, 7, 18), 90f)) g.FillRectangle(b, 0, 0, w, h);
+        using (var glow = new SolidBrush(Color.FromArgb(24, 0, 211, 255))) g.FillEllipse(glow, w * .52f, -h * .38f, w * .67f, h * .72f);
+        using (var glow = new SolidBrush(Color.FromArgb(17, 146, 84, 255))) g.FillEllipse(glow, -w * .36f, h * .59f, w * .75f, h * .64f);
         DrawGrid(g, w, h);
-        for (int i = 0; i < stars.Length; i++)
-        {
-            float x = (stars[i] * w - (mode == GameMode.Playing ? distance * 0.12f : 0)) % (w + 10);
-            if (x < 0) x += w + 10;
-            int alpha = 45 + (i % 5) * 17;
-            using var b = new SolidBrush(Color.FromArgb(alpha, i % 4 == 0 ? 93 : 125, i % 4 == 0 ? 249 : 163, 255));
-            float size = i % 8 == 0 ? 3f : 1.4f;
-            g.FillEllipse(b, x, starY[i] * h, size, size);
-        }
     }
 
     private void DrawGrid(Graphics g, float w, float h)
     {
-        using var minor = new Pen(Color.FromArgb(17, 90, 139, 195), 1f);
-        using var major = new Pen(Color.FromArgb(30, 93, 177, 235), 1f);
-        float shift = mode == GameMode.Playing ? (distance * 0.45f) % 46 : 0;
-        for (float x = -46 + shift; x < w; x += 46) g.DrawLine(((int)((x - shift) / 46) % 4 == 0) ? major : minor, x, 0, x, h);
-        for (float y = 16; y < h; y += 46) g.DrawLine(((int)(y / 46) % 4 == 0) ? major : minor, 0, y, w, y);
+        using Pen thin = new(Color.FromArgb(17, 90, 139, 195), 1f);
+        using Pen bold = new(Color.FromArgb(28, 93, 177, 235), 1f);
+        float shift = screen is AppScreen.Playing or AppScreen.Paused ? distance * .25f % 46 : 0;
+        for (float x = -46 + shift; x < w; x += 46) g.DrawLine(((int)((x - shift) / 46) % 4 == 0) ? bold : thin, x, 0, x, h);
+        for (float y = 16; y < h; y += 46) g.DrawLine(((int)(y / 46) % 4 == 0) ? bold : thin, 0, y, w, y);
     }
 
-    private void DrawTitle(Graphics g, float w, float h)
+    private void DrawHome(Graphics g)
     {
-        DrawPill(g, "ARCADE  /  ENDLESS FLOW", 56, 44, 228, 32, Color.FromArgb(30, 25, 50, 79), Color.FromArgb(110, 115, 159, 200));
-        string title = "WAVE";
-        string title2 = "SHIFT";
-        using (var b = new SolidBrush(Color.FromArgb(245, 241, 249, 255))) g.DrawString(title, logoFont, b, 64, h * .18f);
-        using (var b = new SolidBrush(Color.FromArgb(250, 49, 223, 255))) g.DrawString(title2, logoFont, b, 64, h * .18f + 84);
-        using (var p = new Pen(Color.FromArgb(125, 50, 215, 255), 2f)) g.DrawLine(p, 68, h * .18f + 171, 356, h * .18f + 171);
-        using (var b = new SolidBrush(Color.FromArgb(190, 186, 205, 230))) g.DrawString("A tiny neon wave-runner. Find the rhythm. Ride the gaps.", ui, b, 70, h * .18f + 190);
+        float w = ClientSize.Width, h = ClientSize.Height;
+        Pill(g, "CREATE  ·  PLAY  ·  SHARE", 60, 42, 230, 34, Color.FromArgb(34, 41, 186, 218));
+        using (var b = new SolidBrush(Color.FromArgb(247, 241, 248, 255))) g.DrawString("ChatGPT", title, b, 60, h * .17f);
+        using (var b = new SolidBrush(Color.FromArgb(250, 54, 220, 255))) g.DrawString("Dash", title, b, 60, h * .17f + 84);
+        using (Pen p = new(Color.FromArgb(160, 62, 224, 255), 2f)) g.DrawLine(p, 64, h * .17f + 174, 326, h * .17f + 174);
+        using (var b = new SolidBrush(Color.FromArgb(184, 181, 202, 228)))
+            g.DrawString("A rhythm playground with a level editor.\nBuild a level, share its file, and play it your way.", body, b, 66, h * .17f + 196);
+        DrawIcon(g, new PointF(343, h * .60f), 72, PlayerMode.Wave, iconColor, settings.IconStyle);
 
-        RectangleF card = new(w - 410, h * .17f, 340, 330);
-        DrawGlass(g, card, Color.FromArgb(13, 23, 48, 77), Color.FromArgb(70, 125, 173, 219));
-        using (var b = new SolidBrush(Color.FromArgb(125, 164, 183, 210))) g.DrawString("HOW TO PLAY", small, b, card.X + 28, card.Y + 27);
-        DrawControlRow(g, card.X + 28, card.Y + 80, "HOLD", "SPACE / CLICK / ↑", "Climb diagonally");
-        DrawControlRow(g, card.X + 28, card.Y + 155, "RELEASE", "LET GO", "Dive diagonally");
-        DrawControlRow(g, card.X + 28, card.Y + 230, "PAUSE", "ESC", "Take a breather");
-        DrawButton(g, "START RUN", new RectangleF(card.X + 28, card.Bottom - 65, card.Width - 56, 43), true, Hovering(card.X + 28, card.Bottom - 65, card.Width - 56, 43));
-        using (var b = new SolidBrush(Color.FromArgb(116, 145, 164, 190))) g.DrawString("SPACE TO START  ·  M TO TOGGLE SOUND", small, b, 70, h - 68);
-        DrawRecord(g, w, h);
-        DrawLogoGlyph(g, w - 134, h - 146, 54);
+        float cardX = w * .55f, cardY = h * .13f, cardW = w * .39f, cardH = h * .74f;
+        Glass(g, new RectangleF(cardX, cardY, cardW, cardH), Color.FromArgb(190, 10, 18, 38), Color.FromArgb(70, 99, 174, 211));
+        using (var b = new SolidBrush(Color.FromArgb(130, 170, 192, 219))) g.DrawString("JUMP BACK IN", small, b, cardX + 30, cardY + 27);
+        using (var b = new SolidBrush(Color.FromArgb(247, 232, 245, 255))) g.DrawString(levels.Count > 0 ? levels[0].Level.Name : "First Run", h2, b, cardX + 29, cardY + 49);
+        using (var b = new SolidBrush(Color.FromArgb(135, 166, 188, 213))) g.DrawString("16-bit rhythm. Your levels. Your icons.", body, b, cardX + 31, cardY + 93);
+        float bx = cardX + 28, bw = cardW - 56, bh = 49, by = cardY + 143;
+        Button(g, "HomePlay", "PLAY MAIN LEVEL", new RectangleF(bx, by, bw, bh), true);
+        Button(g, "HomeLevels", "LEVEL LIBRARY", new RectangleF(bx, by + 62, bw, bh), false);
+        Button(g, "HomeEditor", "CREATE A LEVEL", new RectangleF(bx, by + 124, bw, bh), false);
+        Button(g, "HomeOpen", "OPEN A LEVEL FILE", new RectangleF(bx, by + 186, bw, bh), false);
+        Button(g, "HomeCustomize", "CUSTOMIZE ICON + TRAIL", new RectangleF(bx, by + 248, bw, bh), false);
+        Button(g, "HomeDownload", "DOWNLOAD MAIN LEVELS", new RectangleF(bx, by + 310, bw, bh), false);
+        using (var b = new SolidBrush(Color.FromArgb(108, 157, 181, 207))) g.DrawString("Space / click to rise in Wave mode  ·  M sound", tiny, b, 65, h - 43);
     }
 
-    private void DrawControlRow(Graphics g, float x, float y, string title, string key, string help)
+    private void DrawLevels(Graphics g)
     {
-        using var titleBrush = new SolidBrush(Color.FromArgb(100, 146, 171, 199));
-        using var keyBrush = new SolidBrush(Color.FromArgb(234, 237, 247, 255));
-        using var helpBrush = new SolidBrush(Color.FromArgb(143, 166, 188, 213));
-        g.DrawString(title, small, titleBrush, x, y);
-        g.DrawString(key, ui, keyBrush, x, y + 20);
-        g.DrawString(help, small, helpBrush, x, y + 43);
-    }
-
-    private void DrawPlayfield(Graphics g, float w, float h)
-    {
-        float top = SafeTop(h), bottom = SafeBottom(h);
-        using (var p = new Pen(Color.FromArgb(68, 51, 218, 253), 1.5f)) { g.DrawLine(p, 0, top, w, top); g.DrawLine(p, 0, bottom, w, bottom); }
-        DrawGates(g, w, h);
-        DrawFinish(g, w, h);
-        DrawTrail(g);
-        DrawWave(g);
-        DrawHud(g, w, h);
-        if (mode == GameMode.Playing) DrawTouchHint(g, w, h);
-    }
-
-    private void DrawGates(Graphics g, float w, float h)
-    {
-        float scaleY = h / 800f;
-        foreach (Gate gate in gates)
+        float w = ClientSize.Width;
+        PageHeader(g, "LEVEL LIBRARY", "Choose a main level or open a community .cgdash.json file.");
+        float y = 150;
+        int shown = 0;
+        int maxRows = Math.Max(1, Math.Min(5, (int)Math.Floor((ClientSize.Height - 250) / 100f)));
+        for (int i = levelScroll; i < levels.Count && shown < maxRows; i++, shown++)
         {
-            float x = PlayerX + gate.X - distance;
-            if (x < -100 || x > w + 120) continue;
-            float center = h * 0.5f + gate.GapCenter * 260f * scaleY;
-            float gap = gate.GapHeight * scaleY;
-            float gapTop = center - gap * .5f, gapBottom = center + gap * .5f;
-            DrawGateSection(g, x, SafeTop(h), gapTop, w);
-            DrawGateSection(g, x, gapBottom, SafeBottom(h), w);
-            using (var p = new Pen(Color.FromArgb(90, 72, 231, 255), 1.1f))
+            LevelEntry entry = levels[i];
+            RectangleF r = new(70, y + shown * 100, w - 140, 82);
+            Glass(g, r, Color.FromArgb(130, 13, 23, 45), Color.FromArgb(48, 113, 170, 210));
+            string badge = entry.IsBuiltIn ? "MAIN LEVEL" : "COMMUNITY LEVEL";
+            Pill(g, badge, r.X + 18, r.Y + 14, entry.IsBuiltIn ? 100 : 138, 23, Color.FromArgb(39, 43, 205, 230));
+            using (var b = new SolidBrush(Color.FromArgb(244, 232, 245, 255))) g.DrawString(entry.Level.Name, body, b, r.X + 174, r.Y + 16);
+            using (var b = new SolidBrush(Color.FromArgb(128, 164, 186, 210))) g.DrawString("By " + entry.Level.Creator + "  ·  " + entry.Level.StartMode + "  ·  " + entry.Level.Objects.Count + " objects", tiny, b, r.X + 174, r.Y + 44);
+            Button(g, "EditLevel" + i, "EDIT", new RectangleF(r.Right - 214, r.Y + 20, 84, 42), false);
+            Button(g, "PlayLevel" + i, "PLAY", new RectangleF(r.Right - 112, r.Y + 20, 94, 42), true);
+        }
+        Button(g, "LevelsBack", "BACK", new RectangleF(72, ClientSize.Height - 84, 118, 44), false);
+        Button(g, "LevelsOpen", "OPEN LEVEL FILE", new RectangleF(212, ClientSize.Height - 84, 188, 44), false);
+        Button(g, "LevelsNew", "NEW LEVEL", new RectangleF(414, ClientSize.Height - 84, 150, 44), false);
+        Button(g, "LevelsDownload", "DOWNLOAD MAIN LEVEL PACK", new RectangleF(w - 356, ClientSize.Height - 84, 284, 44), true);
+        using (var b = new SolidBrush(Color.FromArgb(96, 151, 174, 199))) g.DrawString("Share levels by sending the .cgdash.json file. Open it to edit or play.", tiny, b, 72, ClientSize.Height - 111);
+    }
+
+    private void DrawEditor(Graphics g)
+    {
+        float w = ClientSize.Width, h = ClientSize.Height;
+        PageHeader(g, "LEVEL EDITOR", currentLevel.Name + "   ·   Click to place, drag to move, right-click to remove.");
+        string[] labels = ["SELECT", "BLOCK", "SPIKE", "GATE", "COLOR", "WAVE", "CUBE", "SHIP", "SPIDER"];
+        EditorTool[] tools = [EditorTool.Select, EditorTool.Block, EditorTool.Spike, EditorTool.Gate, EditorTool.Color, EditorTool.Wave, EditorTool.Cube, EditorTool.Ship, EditorTool.Spider];
+        for (int i = 0; i < tools.Length; i++)
+        {
+            float x = 26 + i * 65;
+            Button(g, "Tool" + tools[i], labels[i], new RectangleF(x, 90, 61, 38), editorTool == tools[i]);
+        }
+        float actionX = 26 + tools.Length * 65 + 15;
+        Button(g, "EditorRename", "NAME", new RectangleF(actionX, 90, 66, 38), false);
+        Button(g, "EditorSave", "SAVE", new RectangleF(actionX + 72, 90, 66, 38), false);
+        Button(g, "EditorOpen", "OPEN", new RectangleF(actionX + 144, 90, 66, 38), false);
+        Button(g, "EditorPlay", "PLAYTEST", new RectangleF(actionX + 216, 90, 90, 38), true);
+        Button(g, "EditorBack", "DONE", new RectangleF(actionX + 312, 90, 66, 38), false);
+
+        RectangleF canvas = EditorCanvas;
+        Glass(g, canvas, Color.FromArgb(196, 8, 14, 31), Color.FromArgb(65, 92, 175, 215));
+        GraphicsState clip = g.Save();
+        g.SetClip(canvas);
+        DrawEditorGrid(g, canvas);
+        float sy = canvas.Height / 800f;
+        float floor = canvas.Y + GroundY * sy;
+        float ceiling = canvas.Y + CeilingY * sy;
+        using (var p = new Pen(Color.FromArgb(100, 69, 220, 255), 1.3f)) { g.DrawLine(p, canvas.Left, floor, canvas.Right, floor); g.DrawLine(p, canvas.Left, ceiling, canvas.Right, ceiling); }
+        DrawEditorFinish(g, canvas);
+        foreach (LevelObject obj in currentLevel.Objects.OrderBy(o => o.X)) DrawEditorObject(g, canvas, obj, ReferenceEquals(obj, selectedObject));
+        float startX = canvas.X + (PlayerX - editorScroll) * EditorScaleX;
+        using (var p = new Pen(Color.FromArgb(180, 77, 255, 195), 2f)) g.DrawLine(p, startX, canvas.Y, startX, canvas.Bottom);
+        Pill(g, "START  " + currentLevel.StartMode.ToString().ToUpperInvariant(), canvas.X + 14, canvas.Y + 13, 154, 28, Color.FromArgb(40, 47, 215, 164));
+        g.Restore(clip);
+        using (var b = new SolidBrush(Color.FromArgb(134, 168, 191, 215))) g.DrawString("Arrows / wheel: scroll   ·   1–9: select tool   ·   Ctrl+S: save   ·   F5: playtest", tiny, b, 38, canvas.Bottom + 18);
+        Button(g, "EditorStartMode", "START: " + currentLevel.StartMode.ToString().ToUpperInvariant(), new RectangleF(38, h - 57, 158, 36), false);
+        Button(g, "EditorLengthDown", "LENGTH −", new RectangleF(210, h - 57, 92, 36), false);
+        using (var b = new SolidBrush(Color.FromArgb(190, 207, 224, 242))) g.DrawString(currentLevel.Length.ToString("0") + " units", body, b, 313, h - 51);
+        Button(g, "EditorLengthUp", "LENGTH +", new RectangleF(410, h - 57, 92, 36), false);
+    }
+
+    private RectangleF EditorCanvas => new(35, 145, ClientSize.Width - 70, ClientSize.Height - 255);
+    private float EditorScaleX => Math.Max(.28f, EditorCanvas.Width / 1120f);
+
+    private void DrawEditorGrid(Graphics g, RectangleF canvas)
+    {
+        GraphicsState state = g.Save();
+        g.SetClip(canvas);
+        using Pen p = new(Color.FromArgb(25, 99, 157, 200), 1f);
+        float sx = EditorScaleX, sy = canvas.Height / 800f;
+        for (float wx = 0; wx <= currentLevel.Length; wx += 100)
+        {
+            float x = canvas.X + (wx - editorScroll) * sx;
+            if (x >= canvas.Left && x <= canvas.Right) g.DrawLine(p, x, canvas.Top, x, canvas.Bottom);
+        }
+        for (float y = 0; y <= 800; y += 50)
+        {
+            float py = canvas.Y + y * sy;
+            g.DrawLine(p, canvas.Left, py, canvas.Right, py);
+        }
+        g.Restore(state);
+    }
+
+    private void DrawEditorObject(Graphics g, RectangleF canvas, LevelObject obj, bool selected)
+    {
+        float sx = EditorScaleX, sy = canvas.Height / 800f;
+        float x = canvas.X + (obj.X - editorScroll) * sx;
+        float y = canvas.Y + obj.Y * sy;
+        float ow = obj.Width * sx, oh = obj.Height * sy;
+        if (x < canvas.Left - 100 || x > canvas.Right + 100) return;
+        DrawLevelObject(g, obj, x, y, ow, oh, trailColor, selected, canvas.Y + CeilingY * sy, canvas.Y + GroundY * sy);
+    }
+
+    private void DrawEditorFinish(Graphics g, RectangleF canvas)
+    {
+        float x = canvas.X + (currentLevel.Length - editorScroll) * EditorScaleX;
+        if (x < canvas.Left || x > canvas.Right) return;
+        using var p = new Pen(Color.FromArgb(170, 112, 255, 197), 2f);
+        g.DrawLine(p, x, canvas.Top, x, canvas.Bottom);
+        using var b = new SolidBrush(Color.FromArgb(190, 143, 255, 208));
+        g.DrawString("FINISH", tiny, b, x - 25, canvas.Top + 8);
+    }
+
+    private void DrawCustomize(Graphics g)
+    {
+        float w = ClientSize.Width, h = ClientSize.Height;
+        PageHeader(g, "ICON + TRAIL STUDIO", "Choose a player style and colors. Color triggers can change the trail during a level.");
+        string[] labels = ["PULSE", "PRISM", "STAR", "ORB"];
+        IconStyle[] styles = [IconStyle.Pulse, IconStyle.Prism, IconStyle.Star, IconStyle.Orb];
+        float cardW = 220, gap = 24, x0 = (w - (cardW * 4 + gap * 3)) / 2;
+        for (int i = 0; i < styles.Length; i++)
+        {
+            RectangleF r = new(x0 + i * (cardW + gap), 215, cardW, 245);
+            Glass(g, r, Color.FromArgb(142, 12, 21, 43), Color.FromArgb(64, 106, 170, 206));
+            DrawIcon(g, new PointF(r.X + r.Width / 2, r.Y + 102), 72, PlayerMode.Cube, iconColor, styles[i]);
+            using (var b = new SolidBrush(Color.FromArgb(227, 233, 244, 255))) g.DrawString(labels[i], body, b, r.X + 84, r.Y + 163);
+            Button(g, "Icon" + styles[i], styles[i] == settings.IconStyle ? "SELECTED" : "USE STYLE", new RectangleF(r.X + 20, r.Bottom - 54, r.Width - 40, 38), styles[i] == settings.IconStyle);
+        }
+        float panelY = 505;
+        Glass(g, new RectangleF(w / 2 - 270, panelY, 540, 133), Color.FromArgb(125, 12, 20, 40), Color.FromArgb(60, 103, 163, 205));
+        Button(g, "IconColor", "PICK ICON COLOR", new RectangleF(w / 2 - 245, panelY + 30, 210, 45), false);
+        using (var b = new SolidBrush(iconColor)) g.FillEllipse(b, w / 2 - 14, panelY + 40, 24, 24);
+        Button(g, "TrailColor", "PICK TRAIL COLOR", new RectangleF(w / 2 + 20, panelY + 30, 210, 45), false);
+        using (var b = new SolidBrush(ReadColor(settings.TrailColor, Color.FromArgb(56, 223, 255)))) g.FillEllipse(b, w / 2 + 251, panelY + 40, 24, 24);
+        Button(g, "CustomizeBack", "DONE", new RectangleF(w / 2 - 70, h - 78, 140, 44), true);
+    }
+
+    private void DrawGame(Graphics g)
+    {
+        float w = ClientSize.Width, h = ClientSize.Height;
+        float sy = h / 800f;
+        float ceiling = CeilingY * sy, floor = GroundY * sy;
+        using (var p = new Pen(Color.FromArgb(77, 58, 224, 255), 1.4f)) { g.DrawLine(p, 0, ceiling, w, ceiling); g.DrawLine(p, 0, floor, w, floor); }
+        foreach (LevelObject obj in currentLevel.Objects) DrawGameObject(g, obj, sy, w);
+        DrawTrail(g, sy);
+        DrawPlayer(g, new PointF(PlayerX, playerY * sy), currentMode, iconColor, settings.IconStyle, holding, sy);
+        DrawGameHud(g, w, h);
+        if (screen == AppScreen.Crashed) foreach (Spark spark in sparks) spark.Draw(g);
+    }
+
+    private void DrawGameObject(Graphics g, LevelObject obj, float scale, float viewportWidth)
+    {
+        float x = PlayerX + obj.X - distance;
+        if (x < -obj.Width - 30 || x > viewportWidth + obj.Width + 30) return;
+        float y = obj.Y * scale;
+        float ow = obj.Width * scale, oh = obj.Height * scale;
+        DrawLevelObject(g, obj, x, y, ow, oh, trailColor, false, CeilingY * scale, GroundY * scale);
+    }
+
+    private void DrawLevelObject(Graphics g, LevelObject obj, float x, float y, float width, float height, Color accent, bool selected, float ceiling, float floor)
+    {
+        Color edge = selected ? Color.FromArgb(255, 255, 228, 113) : Color.FromArgb(240, accent.R, accent.G, accent.B);
+        switch (obj.Type)
+        {
+            case LevelObjectType.Block:
+                RectangleF block = new(x - width / 2, y - height / 2, width, height);
+                using (var fill = new LinearGradientBrush(block, Color.FromArgb(255, 18, 48, 83), Color.FromArgb(255, 22, 111, 143), 45f)) g.FillRectangle(fill, block);
+                using (var glow = new Pen(Color.FromArgb(50, edge), 9f)) g.DrawRectangle(glow, block.X, block.Y, block.Width, block.Height);
+                using (var p = new Pen(edge, selected ? 3f : 2f)) g.DrawRectangle(p, block.X, block.Y, block.Width, block.Height);
+                break;
+            case LevelObjectType.Spike:
+                PointF[] spike = [new(x - width / 2, y + height / 2), new(x, y - height / 2), new(x + width / 2, y + height / 2)];
+                using (var b = new SolidBrush(Color.FromArgb(210, 26, 72, 107))) g.FillPolygon(b, spike);
+                using (var p = new Pen(edge, selected ? 3f : 2f)) g.DrawPolygon(p, spike);
+                break;
+            case LevelObjectType.Gate:
+                float gapTop = y - height / 2, gapBottom = y + height / 2;
+                RectangleF top = new(x - width / 2, ceiling, width, Math.Max(0, gapTop - ceiling));
+                RectangleF bottom = new(x - width / 2, gapBottom, width, Math.Max(0, floor - gapBottom));
+                using (var b = new SolidBrush(Color.FromArgb(220, 18, 57, 91))) { if (top.Height > 0) g.FillRectangle(b, top); if (bottom.Height > 0) g.FillRectangle(b, bottom); }
+                using (var p = new Pen(edge, selected ? 3f : 2f))
+                {
+                    if (top.Height > 0) g.DrawRectangle(p, top.X, top.Y, top.Width, top.Height);
+                    if (bottom.Height > 0) g.DrawRectangle(p, bottom.X, bottom.Y, bottom.Width, bottom.Height);
+                }
+                break;
+            case LevelObjectType.ColorTrigger:
+                Color trigger = ReadColor(obj.Value, accent);
+                using (var p = new Pen(Color.FromArgb(54, trigger), 12f)) g.DrawEllipse(p, x - 22, y - 22, 44, 44);
+                using (var p = new Pen(trigger, 3f)) g.DrawEllipse(p, x - 15, y - 15, 30, 30);
+                using (var b = new SolidBrush(trigger)) g.FillEllipse(b, x - 6, y - 6, 12, 12);
+                break;
+            case LevelObjectType.ModePortal:
+                PlayerMode mode = Enum.TryParse(obj.Value, true, out PlayerMode parsed) ? parsed : PlayerMode.Wave;
+                Color portal = ModeColor(mode);
+                using (var p = new Pen(Color.FromArgb(50, portal), 12f)) g.DrawEllipse(p, x - width / 2, y - height / 2, width, height);
+                using (var p = new Pen(portal, selected ? 4f : 3f)) g.DrawEllipse(p, x - width / 2, y - height / 2, width, height);
+                DrawIcon(g, new PointF(x, y), Math.Min(28, width * .65f), mode, portal, IconStyle.Prism);
+                break;
+        }
+    }
+
+    private void DrawTrail(Graphics g, float scale)
+    {
+        if (trail.Count < 2) return;
+        for (int i = 1; i < trail.Count; i++)
+        {
+            TrailPoint a = trail[i - 1], b = trail[i];
+            float ax = PlayerX + a.WorldX - distance, bx = PlayerX + b.WorldX - distance;
+            int alpha = 18 + (int)(210f * i / trail.Count);
+            using var p = new Pen(Color.FromArgb(alpha, trailColor), 1.2f + 5.2f * i / trail.Count);
+            g.DrawLine(p, ax, a.Y * scale, bx, b.Y * scale);
+        }
+    }
+
+    private void DrawPlayer(Graphics g, PointF center, PlayerMode mode, Color color, IconStyle style, bool input, float scale)
+    {
+        Color glowColor = Color.FromArgb(70, color.R, color.G, color.B);
+        using (var p = new Pen(glowColor, 14f * scale)) g.DrawEllipse(p, center.X - 12 * scale, center.Y - 12 * scale, 24 * scale, 24 * scale);
+        if (mode == PlayerMode.Wave)
+        {
+            PointF[] points = input
+                ? [new(center.X - 15 * scale, center.Y + 12 * scale), new(center.X + 16 * scale, center.Y), new(center.X - 15 * scale, center.Y - 12 * scale)]
+                : [new(center.X - 15 * scale, center.Y - 12 * scale), new(center.X + 16 * scale, center.Y), new(center.X - 15 * scale, center.Y + 12 * scale)];
+            using var b = new SolidBrush(color); g.FillPolygon(b, points);
+            using var p = new Pen(Color.White, 1.5f * scale); g.DrawPolygon(p, points);
+            DrawIconAccent(g, center, 18 * scale, style, color, scale);
+        }
+        else if (mode == PlayerMode.Cube)
+        {
+            RectangleF r = new(center.X - 14 * scale, center.Y - 14 * scale, 28 * scale, 28 * scale);
+            using (var b = new SolidBrush(color)) g.FillRectangle(b, r);
+            using (var p = new Pen(Color.White, 1.6f * scale)) g.DrawRectangle(p, r.X, r.Y, r.Width, r.Height);
+            DrawIconAccent(g, center, 18 * scale, style, Color.FromArgb(13, 34, 57), scale);
+        }
+        else if (mode == PlayerMode.Ship)
+        {
+            PointF[] ship = [new(center.X - 16 * scale, center.Y + 10 * scale), new(center.X + 18 * scale, center.Y), new(center.X - 16 * scale, center.Y - 10 * scale), new(center.X - 8 * scale, center.Y)];
+            using (var b = new SolidBrush(color)) g.FillPolygon(b, ship);
+            using (var p = new Pen(Color.White, 1.5f * scale)) g.DrawPolygon(p, ship);
+            using var flame = new Pen(Color.FromArgb(225, 255, 181, 77), 3f * scale); g.DrawLine(flame, center.X - 17 * scale, center.Y, center.X - 24 * scale, center.Y);
+        }
+        else
+        {
+            for (int i = 0; i < 4; i++)
             {
-                g.DrawLine(p, x, gapTop, x, gapBottom);
-                g.DrawLine(p, x + 67, gapTop, x + 67, gapBottom);
+                float a = (float)(Math.PI * 2 * i / 4 + Math.PI / 4);
+                using var p = new Pen(color, 2.4f * scale);
+                float x1 = center.X + MathF.Cos(a) * 8 * scale, y1 = center.Y + MathF.Sin(a) * 8 * scale;
+                float x2 = center.X + MathF.Cos(a) * 20 * scale, y2 = center.Y + MathF.Sin(a) * 20 * scale;
+                float x3 = center.X + MathF.Cos(a + .45f) * 25 * scale, y3 = center.Y + MathF.Sin(a + .45f) * 25 * scale;
+                g.DrawLine(p, x1, y1, x2, y2); g.DrawLine(p, x2, y2, x3, y3);
             }
-            using var labelBrush = new SolidBrush(Color.FromArgb(55, 183, 213, 242));
-            g.DrawString(gate.Label, small, labelBrush, x + 9, Math.Max(SafeTop(h), gapTop - 20));
+            using var b = new SolidBrush(color); g.FillEllipse(b, center.X - 9 * scale, center.Y - 9 * scale, 18 * scale, 18 * scale);
+            using var p2 = new Pen(Color.White, 1.3f * scale); g.DrawEllipse(p2, center.X - 9 * scale, center.Y - 9 * scale, 18 * scale, 18 * scale);
+            DrawIconAccent(g, center, 11 * scale, style, Color.FromArgb(13, 34, 57), scale);
         }
     }
 
-    private void DrawGateSection(Graphics g, float x, float y1, float y2, float w)
-    {
-        if (y2 <= y1) return;
-        RectangleF rect = new(x, y1, 67, y2 - y1);
-        using (var fill = new LinearGradientBrush(rect, Color.FromArgb(255, 19, 51, 88), Color.FromArgb(255, 20, 92, 130), 0f)) g.FillRectangle(fill, rect);
-        using (var glow = new Pen(Color.FromArgb(45, 37, 223, 255), 10f)) g.DrawRectangle(glow, rect.X, rect.Y, rect.Width, rect.Height);
-        using (var edge = new Pen(Color.FromArgb(226, 57, 224, 255), 2f)) g.DrawRectangle(edge, rect.X, rect.Y, rect.Width, rect.Height);
-        using (var p = new Pen(Color.FromArgb(61, 93, 214, 249), 1f))
-            for (float yy = y1 + 16; yy < y2; yy += 28) g.DrawLine(p, x + 8, yy, x + 59, yy);
-        using (var accent = new SolidBrush(Color.FromArgb(226, 60, 236, 255))) g.FillRectangle(accent, x - 2, Math.Clamp(y2 - 7, y1, y2), 71, 7);
-    }
+    private void DrawIcon(Graphics g, PointF center, float size, PlayerMode mode, Color color, IconStyle style)
+        => DrawPlayer(g, center, mode, color, style, true, size / 56f);
 
-    private void DrawFinish(Graphics g, float w, float h)
+    private void DrawIconAccent(Graphics g, PointF c, float size, IconStyle style, Color accent, float scale)
     {
-        float x = PlayerX + WorldLength - distance;
-        if (x < -30 || x > w + 100) return;
-        float top = SafeTop(h), bottom = SafeBottom(h);
-        using var p = new Pen(Color.FromArgb(170, 114, 255, 207), 3f);
-        using var glow = new Pen(Color.FromArgb(34, 96, 255, 193), 18f);
-        g.DrawLine(glow, x, top, x, bottom); g.DrawLine(p, x, top, x, bottom);
-        using var b = new SolidBrush(Color.FromArgb(215, 154, 255, 212));
-        g.DrawString("FINISH", small, b, x - 20, top + 14);
-    }
-
-    private void DrawTrail(Graphics g)
-    {
-        for (int i = 0; i < trail.Length - 1; i++)
+        float s = size * .38f;
+        using Pen p = new(accent, 1.3f * scale);
+        switch (style)
         {
-            int idxA = (trailTick - trail.Length + i + trail.Length * 4) % trail.Length;
-            int idxB = (idxA + 1) % trail.Length;
-            float alpha = 8 + (i / (float)trail.Length) * 80;
-            using var p = new Pen(Color.FromArgb((int)alpha, 53, 225, 255), 1f + i * .12f);
-            g.DrawLine(p, trail[idxA], trail[idxB]);
+            case IconStyle.Prism:
+                PointF[] diamond = [new(c.X, c.Y - s), new(c.X + s, c.Y), new(c.X, c.Y + s), new(c.X - s, c.Y)];
+                g.DrawPolygon(p, diamond);
+                break;
+            case IconStyle.Star:
+                PointF[] star = new PointF[10];
+                for (int i = 0; i < 10; i++) { float a = (float)(-Math.PI / 2 + i * Math.PI / 5); float r = i % 2 == 0 ? s : s * .43f; star[i] = new PointF(c.X + MathF.Cos(a) * r, c.Y + MathF.Sin(a) * r); }
+                g.DrawPolygon(p, star);
+                break;
+            case IconStyle.Orb:
+                g.DrawEllipse(p, c.X - s * .72f, c.Y - s * .72f, s * 1.44f, s * 1.44f);
+                break;
+            default:
+                g.DrawLine(p, c.X - s, c.Y, c.X + s, c.Y);
+                g.DrawLine(p, c.X, c.Y - s, c.X, c.Y + s);
+                break;
         }
     }
 
-    private void DrawWave(Graphics g)
+    private void DrawGameHud(Graphics g, float w, float h)
     {
-        if (mode is not (GameMode.Playing or GameMode.Paused or GameMode.Crashed)) return;
-        PointF c = new(PlayerX, waveY);
-        PointF[] tri = holding
-            ? [new(c.X - 15, c.Y + 13), new(c.X + 17, c.Y), new(c.X - 15, c.Y - 13)]
-            : [new(c.X - 15, c.Y - 13), new(c.X + 17, c.Y), new(c.X - 15, c.Y + 13)];
-        using (var glow = new Pen(Color.FromArgb(88, 52, 220, 255), 13f)) g.DrawPolygon(glow, tri);
-        using (var brush = new SolidBrush(Color.FromArgb(245, 213, 255, 255))) g.FillPolygon(brush, tri);
-        using (var edge = new Pen(Color.FromArgb(255, 59, 224, 255), 2f)) g.DrawPolygon(edge, tri);
+        Pill(g, currentLevel.Name.ToUpperInvariant(), 24, 20, Math.Min(280, 100 + currentLevel.Name.Length * 8), 31, Color.FromArgb(120, 9, 15, 32));
+        Pill(g, ModeLabel(currentMode), w - 176, 20, 152, 31, Color.FromArgb(120, 9, 15, 32));
+        float pct = Math.Clamp(distance / currentLevel.Length, 0, 1);
+        RectangleF bar = new(24, 65, w - 48, 4);
+        using (var b = new SolidBrush(Color.FromArgb(44, 94, 124, 159))) g.FillRectangle(b, bar);
+        using (var b = new LinearGradientBrush(bar, Color.FromArgb(42, 219, 255), Color.FromArgb(148, 112, 255), 0f)) g.FillRectangle(b, bar.X, bar.Y, bar.Width * pct, bar.Height);
+        using (var b = new SolidBrush(Color.FromArgb(221, 226, 242, 255))) g.DrawString((pct * 100).ToString("0") + "%", tiny, b, w - 58, 78);
+        using (var b = new SolidBrush(Color.FromArgb(112, 159, 181, 207))) g.DrawString("HOLD TO RISE   ·   RELEASE TO DIVE   ·   ESC PAUSE", tiny, b, 24, h - 34);
     }
 
-    private void DrawHud(Graphics g, float w, float h)
+    private void DrawPause(Graphics g)
     {
-        DrawPill(g, "WAVE SHIFT  /  01", 26, 22, 184, 31, Color.FromArgb(126, 8, 13, 29), Color.FromArgb(65, 123, 178, 213));
-        DrawPill(g, soundOn ? "SOUND ON  ·  M" : "SOUND OFF  ·  M", w - 172, 22, 146, 31, Color.FromArgb(126, 8, 13, 29), Color.FromArgb(65, 123, 178, 213));
-        float progress = Math.Clamp(distance / WorldLength, 0f, 1f);
-        RectangleF bar = new(26, 67, w - 52, 4);
-        using (var b = new SolidBrush(Color.FromArgb(46, 74, 107, 141))) g.FillRectangle(b, bar);
-        using (var b = new LinearGradientBrush(bar, Color.FromArgb(30, 195, 255), Color.FromArgb(154, 104, 255), 0f)) g.FillRectangle(b, bar.X, bar.Y, bar.Width * progress, bar.Height);
-        using var textBrush = new SolidBrush(Color.FromArgb(197, 200, 220, 244));
-        string pct = $"{Math.Clamp(progress * 100f, 0, 100):0}%";
-        g.DrawString(pct, small, textBrush, w - 66, 81);
-        using var info = new SolidBrush(Color.FromArgb(122, 164, 186, 211));
-        g.DrawString("HOLD TO RISE", small, info, 27, h - 39);
-        using var bind = new SolidBrush(Color.FromArgb(103, 158, 177, 199));
-        g.DrawString("ESC  PAUSE", small, bind, w - 122, h - 39);
-        float markerX = 26 + (w - 52) * progress;
-        using var dot = new SolidBrush(Color.FromArgb(255, 78, 223, 255));
-        g.FillEllipse(dot, markerX - 5, 62, 10, 10);
+        float w = ClientSize.Width, h = ClientSize.Height;
+        Overlay(g);
+        RectangleF box = new(w / 2 - 205, h / 2 - 115, 410, 230);
+        Glass(g, box, Color.FromArgb(246, 12, 20, 40), Color.FromArgb(104, 78, 225, 255));
+        using (var b = new SolidBrush(Color.White)) g.DrawString("PAUSED", h2, b, box.X + 35, box.Y + 32);
+        using (var b = new SolidBrush(Color.FromArgb(170, 180, 198, 220))) g.DrawString("Take a breath, then get back in the rhythm.", body, b, box.X + 37, box.Y + 88);
+        Button(g, "Resume", "RESUME", new RectangleF(box.X + 35, box.Bottom - 70, box.Width - 70, 43), true);
+        if (playtest) Button(g, "BackEditor", "RETURN TO EDITOR  ·  E", new RectangleF(box.X + 85, box.Bottom + 17, box.Width - 170, 34), false);
     }
 
-    private void DrawTouchHint(Graphics g, float w, float h)
+    private void DrawCrash(Graphics g)
     {
-        if (runTime > 3.2f) return;
-        int alpha = (int)(Math.Clamp(1 - runTime / 3.2f, 0, 1) * 145);
-        using var b = new SolidBrush(Color.FromArgb(alpha, 231, 245, 255));
-        string text = "HOLD SPACE OR CLICK TO CLIMB";
-        SizeF s = g.MeasureString(text, small);
-        g.DrawString(text, small, b, PlayerX - s.Width / 2, h - 78);
+        float w = ClientSize.Width, h = ClientSize.Height;
+        Overlay(g);
+        RectangleF box = new(w / 2 - 235, h / 2 - 155, 470, 310);
+        Glass(g, box, Color.FromArgb(246, 13, 20, 41), Color.FromArgb(96, 77, 221, 255));
+        Pill(g, "RUN ENDED", box.X + 30, box.Y + 24, 99, 27, Color.FromArgb(46, 67, 213, 247));
+        using (var b = new SolidBrush(Color.FromArgb(248, 242, 248, 255))) g.DrawString("OUT OF RHYTHM", h2, b, box.X + 31, box.Y + 67);
+        using (var b = new SolidBrush(Color.FromArgb(156, 177, 196, 222))) g.DrawString(currentLevel.Name + "  ·  " + (distance / currentLevel.Length * 100).ToString("0") + "%", body, b, box.X + 34, box.Y + 118);
+        Button(g, "Retry", "TRY AGAIN  ·  R", new RectangleF(box.X + 30, box.Y + 169, box.Width - 60, 44), true);
+        if (playtest) Button(g, "BackEditor", "RETURN TO EDITOR  ·  E", new RectangleF(box.X + 85, box.Bottom + 15, box.Width - 170, 34), false);
     }
 
-    private void DrawCrash(Graphics g, float w, float h)
+    private void DrawWin(Graphics g)
     {
-        using var shade = new SolidBrush(Color.FromArgb(156, 4, 6, 14)); g.FillRectangle(shade, 0, 0, w, h);
-        foreach (var s in sparks) s.Draw(g);
-        RectangleF box = new(w / 2 - 234, h / 2 - 177, 468, 354);
-        DrawGlass(g, box, Color.FromArgb(240, 14, 21, 43), Color.FromArgb(100, 67, 220, 255));
-        DrawPill(g, "RUN ENDED", box.X + 34, box.Y + 27, 105, 28, Color.FromArgb(47, 67, 209, 250), Color.FromArgb(90, 96, 226, 252));
-        using (var b = new SolidBrush(Color.FromArgb(250, 247, 251, 255))) g.DrawString("OUT OF FLOW", heading, b, box.X + 32, box.Y + 81);
-        using (var b = new SolidBrush(Color.FromArgb(164, 180, 203, 227))) g.DrawString("One more run. The rhythm clicks eventually.", ui, b, box.X + 35, box.Y + 130);
-        float pct = Math.Clamp(distance / WorldLength * 100, 0, 100);
-        using (var b = new SolidBrush(Color.FromArgb(86, 157, 177, 205))) g.DrawString("DISTANCE", small, b, box.X + 35, box.Y + 188);
-        using (var b = new SolidBrush(Color.FromArgb(247, 226, 246, 255))) g.DrawString($"{pct:0}%", heading, b, box.X + 35, box.Y + 209);
-        using (var b = new SolidBrush(Color.FromArgb(86, 157, 177, 205))) g.DrawString($"BEST  {best:0}%", small, b, box.X + 160, box.Y + 223);
-        DrawButton(g, "TRY AGAIN", new RectangleF(box.X + 34, box.Bottom - 69, box.Width - 68, 45), true, false);
-        using (var b = new SolidBrush(Color.FromArgb(100, 146, 167, 193))) g.DrawString("SPACE OR CLICK TO RESTART  ·  ESC TO MENU", small, b, box.X + 48, box.Bottom + 18);
+        float w = ClientSize.Width, h = ClientSize.Height;
+        Overlay(g);
+        RectangleF box = new(w / 2 - 235, h / 2 - 154, 470, 308);
+        Glass(g, box, Color.FromArgb(246, 12, 23, 40), Color.FromArgb(110, 97, 255, 186));
+        Pill(g, "LEVEL CLEAR", box.X + 30, box.Y + 25, 104, 27, Color.FromArgb(43, 72, 213, 155));
+        using (var b = new SolidBrush(Color.FromArgb(250, 236, 255, 246))) g.DrawString("100%", title, b, box.X + 31, box.Y + 73);
+        using (var b = new SolidBrush(Color.FromArgb(166, 181, 211, 195))) g.DrawString(currentLevel.Name + " complete!", body, b, box.X + 34, box.Y + 157);
+        Button(g, "Retry", "PLAY AGAIN  ·  R", new RectangleF(box.X + 30, box.Y + 205, box.Width - 60, 43), true);
+        if (playtest) Button(g, "BackEditor", "RETURN TO EDITOR  ·  E", new RectangleF(box.X + 85, box.Bottom + 15, box.Width - 170, 34), false);
     }
 
-    private void DrawPause(Graphics g, float w, float h)
+    private void Overlay(Graphics g)
     {
-        using var shade = new SolidBrush(Color.FromArgb(167, 4, 6, 14)); g.FillRectangle(shade, 0, 0, w, h);
-        RectangleF box = new(w / 2 - 200, h / 2 - 112, 400, 224);
-        DrawGlass(g, box, Color.FromArgb(244, 14, 21, 43), Color.FromArgb(90, 67, 220, 255));
-        using (var b = new SolidBrush(Color.FromArgb(247, 236, 245, 255))) g.DrawString("PAUSED", heading, b, box.X + 38, box.Y + 35);
-        using (var b = new SolidBrush(Color.FromArgb(154, 177, 196, 220))) g.DrawString("Take a breath, then catch the next gap.", ui, b, box.X + 40, box.Y + 86);
-        DrawButton(g, "RESUME", new RectangleF(box.X + 38, box.Bottom - 67, box.Width - 76, 43), true, false);
-        using (var b = new SolidBrush(Color.FromArgb(108, 151, 174, 202))) g.DrawString("ESC TO RESUME", small, b, box.X + 142, box.Bottom + 14);
+        using var b = new SolidBrush(Color.FromArgb(158, 4, 7, 17));
+        g.FillRectangle(b, ClientRectangle);
     }
 
-    private void DrawWin(Graphics g, float w, float h)
+    private void PageHeader(Graphics g, string heading, string sub)
     {
-        using var shade = new SolidBrush(Color.FromArgb(168, 4, 6, 14)); g.FillRectangle(shade, 0, 0, w, h);
-        RectangleF box = new(w / 2 - 230, h / 2 - 165, 460, 330);
-        DrawGlass(g, box, Color.FromArgb(240, 14, 21, 43), Color.FromArgb(100, 97, 255, 186));
-        DrawPill(g, "FULL CLEAR", box.X + 34, box.Y + 28, 102, 28, Color.FromArgb(40, 74, 222, 164), Color.FromArgb(95, 98, 247, 189));
-        using (var b = new SolidBrush(Color.FromArgb(250, 241, 255, 248))) g.DrawString("CLEAN RUN!", heading, b, box.X + 34, box.Y + 83);
-        using (var b = new SolidBrush(Color.FromArgb(165, 179, 208, 194))) g.DrawString("You stayed in flow from start to finish.", ui, b, box.X + 36, box.Y + 128);
-        using (var b = new SolidBrush(Color.FromArgb(255, 102, 246, 185))) g.DrawString("100%", big, b, box.X + 34, box.Y + 163);
-        DrawButton(g, "RUN IT BACK", new RectangleF(box.X + 34, box.Bottom - 66, box.Width - 68, 43), true, false);
+        using (var b = new SolidBrush(Color.FromArgb(246, 239, 248, 255))) g.DrawString(heading, h2, b, 46, 28);
+        using (var b = new SolidBrush(Color.FromArgb(141, 171, 192, 218))) g.DrawString(sub, body, b, 49, 74);
     }
 
-    private void DrawRecord(Graphics g, float w, float h)
+    private void Button(Graphics g, string id, string text, RectangleF r, bool primary)
     {
-        RectangleF r = new(w - 410, h * .17f + 350, 340, 56);
-        DrawGlass(g, r, Color.FromArgb(59, 16, 29, 52), Color.FromArgb(41, 106, 158, 201));
-        using (var b = new SolidBrush(Color.FromArgb(124, 160, 181, 207))) g.DrawString("PERSONAL BEST", small, b, r.X + 17, r.Y + 9);
-        using (var b = new SolidBrush(Color.FromArgb(239, 230, 244, 255))) g.DrawString($"{best:0}%", ui, b, r.X + 17, r.Y + 29);
+        buttons[id] = r;
+        using GraphicsPath path = RoundedRect(r, Math.Min(12, r.Height / 2));
+        Color a = primary ? Color.FromArgb(255, 36, 206, 244) : Color.FromArgb(255, 24, 45, 70);
+        Color b = primary ? Color.FromArgb(255, 108, 129, 255) : Color.FromArgb(255, 38, 67, 95);
+        using (var brush = new LinearGradientBrush(r, a, b, 0f)) g.FillPath(brush, path);
+        using (var pen = new Pen(primary ? Color.FromArgb(185, 143, 244, 255) : Color.FromArgb(74, 117, 164, 200), 1f)) g.DrawPath(pen, path);
+        using var textBrush = new SolidBrush(primary ? Color.FromArgb(255, 6, 17, 33) : Color.FromArgb(237, 222, 237, 250));
+        SizeF size = g.MeasureString(text, tiny);
+        g.DrawString(text, tiny, textBrush, r.X + (r.Width - size.Width) / 2, r.Y + (r.Height - size.Height) / 2);
     }
 
-    private void DrawLogoGlyph(Graphics g, float cx, float cy, float size)
+    private void Pill(Graphics g, string text, float x, float y, float w, float h, Color fill)
     {
-        PointF[] p = [new(cx - size * .45f, cy + size * .34f), new(cx + size * .42f, cy), new(cx - size * .45f, cy - size * .34f)];
-        using var glow = new Pen(Color.FromArgb(71, 53, 218, 255), 15f); g.DrawPolygon(glow, p);
-        using var b = new SolidBrush(Color.FromArgb(40, 53, 211, 255)); g.FillPolygon(b, p);
-        using var edge = new Pen(Color.FromArgb(210, 83, 234, 255), 2f); g.DrawPolygon(edge, p);
-    }
-
-    private void DrawGlass(Graphics g, RectangleF rect, Color fill, Color border)
-    {
-        using var path = RoundedRect(rect, 18);
+        RectangleF r = new(x, y, w, h);
+        using GraphicsPath path = RoundedRect(r, h / 2);
         using (var b = new SolidBrush(fill)) g.FillPath(b, path);
-        using (var p = new Pen(border, 1f)) g.DrawPath(p, path);
+        using (var p = new Pen(Color.FromArgb(65, 111, 174, 208), 1f)) g.DrawPath(p, path);
+        using var t = new SolidBrush(Color.FromArgb(213, 217, 234, 250));
+        SizeF s = g.MeasureString(text, tiny);
+        g.DrawString(text, tiny, t, x + (w - s.Width) / 2, y + (h - s.Height) / 2);
     }
 
-    private void DrawPill(Graphics g, string text, float x, float y, float width, float height, Color fill, Color border)
+    private static void Glass(Graphics g, RectangleF r, Color fill, Color edge)
     {
-        RectangleF r = new(x, y, width, height);
-        using var path = RoundedRect(r, height * .5f);
+        using GraphicsPath path = RoundedRect(r, 18);
         using (var b = new SolidBrush(fill)) g.FillPath(b, path);
-        using (var p = new Pen(border, 1f)) g.DrawPath(p, path);
-        using var brush = new SolidBrush(Color.FromArgb(215, 216, 234, 251));
-        SizeF textSize = g.MeasureString(text, small);
-        g.DrawString(text, small, brush, x + (width - textSize.Width) / 2, y + (height - textSize.Height) / 2);
+        using (var p = new Pen(edge, 1f)) g.DrawPath(p, path);
     }
-
-    private void DrawButton(Graphics g, string text, RectangleF rect, bool active, bool hover)
-    {
-        Color c1 = active ? (hover ? Color.FromArgb(255, 53, 235, 255) : Color.FromArgb(255, 27, 190, 238)) : Color.FromArgb(255, 31, 56, 82);
-        Color c2 = active ? Color.FromArgb(255, 110, 126, 255) : Color.FromArgb(255, 39, 67, 96);
-        using var path = RoundedRect(rect, 12);
-        using (var b = new LinearGradientBrush(rect, c1, c2, 0f)) g.FillPath(b, path);
-        using (var p = new Pen(active ? Color.FromArgb(190, 145, 246, 255) : Color.FromArgb(100, 119, 161, 197), 1f)) g.DrawPath(p, path);
-        using var textBrush = new SolidBrush(active ? Color.FromArgb(255, 7, 17, 34) : Color.FromArgb(255, 184, 202, 220));
-        SizeF s = g.MeasureString(text, small);
-        g.DrawString(text, small, textBrush, rect.X + (rect.Width - s.Width) / 2, rect.Y + (rect.Height - s.Height) / 2);
-    }
-
-    private bool Hovering(float x, float y, float width, float height) => ClientRectangle.Contains(PointToClient(Cursor.Position)) && new RectangleF(x, y, width, height).Contains(PointToClient(Cursor.Position));
 
     private static GraphicsPath RoundedRect(RectangleF r, float radius)
     {
         float d = radius * 2;
-        var path = new GraphicsPath();
+        GraphicsPath path = new();
         path.AddArc(r.X, r.Y, d, d, 180, 90);
         path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
         path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
@@ -554,29 +932,272 @@ internal sealed class GameForm : Form
         return path;
     }
 
-    private void DrawButtonText(Graphics g, string text, Font font, Brush brush, RectangleF rect)
+    private static Color ReadColor(string? text, Color fallback) => LevelData.TryColor(text, out Color c) ? c : fallback;
+
+    private static Color ModeColor(PlayerMode mode) => mode switch
     {
-        SizeF s = g.MeasureString(text, font);
-        g.DrawString(text, font, brush, rect.X + (rect.Width - s.Width) / 2, rect.Y + (rect.Height - s.Height) / 2);
+        PlayerMode.Wave => Color.FromArgb(57, 224, 255),
+        PlayerMode.Cube => Color.FromArgb(255, 163, 68),
+        PlayerMode.Ship => Color.FromArgb(116, 255, 176),
+        _ => Color.FromArgb(226, 113, 255)
+    };
+
+    private static string ModeLabel(PlayerMode mode) => mode switch
+    {
+        PlayerMode.Wave => "WAVE  ·  90°",
+        PlayerMode.Cube => "CUBE  ·  JUMP",
+        PlayerMode.Ship => "SHIP  ·  THRUST",
+        _ => "SPIDER  ·  FLIP"
+    };
+
+    private void HandleButton(string id)
+    {
+        if (id == "HomePlay") { PlayMainLevel(); return; }
+        if (id == "HomeLevels") { levelScroll = 0; screen = AppScreen.Levels; return; }
+        if (id == "HomeEditor" || id == "LevelsNew") { BeginNewEditor(); return; }
+        if (id == "HomeOpen" || id == "LevelsOpen" || id == "EditorOpen") { OpenLevel(); return; }
+        if (id == "HomeCustomize") { screen = AppScreen.Customize; return; }
+        if (id == "HomeDownload" || id == "LevelsDownload") { DownloadLevels(); return; }
+        if (id == "LevelsBack" || id == "CustomizeBack") { screen = AppScreen.Home; return; }
+        if (id == "EditorBack") { LoadLevels(); screen = AppScreen.Levels; return; }
+        if (id == "EditorRename") { RenameLevel(); return; }
+        if (id == "EditorSave") { SaveLevel(); return; }
+        if (id == "EditorPlay") { StartLevel(currentLevel, currentPath, editingBuiltIn, true); return; }
+        if (id == "EditorStartMode")
+        {
+            currentLevel.StartMode = (PlayerMode)(((int)currentLevel.StartMode + 1) % Enum.GetValues<PlayerMode>().Length);
+            currentLevel.StartY = currentLevel.StartMode is PlayerMode.Cube or PlayerMode.Spider ? GroundY - PlayerSize : 400;
+            return;
+        }
+        if (id == "EditorLengthDown") { currentLevel.Length = Math.Max(1800, currentLevel.Length - 1000); editorScroll = Math.Min(editorScroll, Math.Max(0, currentLevel.Length - EditorCanvas.Width / EditorScaleX)); return; }
+        if (id == "EditorLengthUp") { currentLevel.Length = Math.Min(30000, currentLevel.Length + 1000); return; }
+        if (id.StartsWith("Tool", StringComparison.Ordinal) && Enum.TryParse(id[4..], out EditorTool tool)) { editorTool = tool; return; }
+        if (id.StartsWith("PlayLevel", StringComparison.Ordinal) && int.TryParse(id[9..], out int playIndex) && playIndex < levels.Count)
+        {
+            LevelEntry entry = levels[playIndex]; StartLevel(entry.Level, entry.Path, entry.IsBuiltIn, false); return;
+        }
+        if (id.StartsWith("EditLevel", StringComparison.Ordinal) && int.TryParse(id[9..], out int editIndex) && editIndex < levels.Count)
+        {
+            LevelEntry entry = levels[editIndex];
+            currentLevel = entry.Level.Clone(); currentPath = entry.Path; editingBuiltIn = entry.IsBuiltIn;
+            selectedObject = null; editorTool = EditorTool.Select; screen = AppScreen.Editor; return;
+        }
+        if (id.StartsWith("Icon", StringComparison.Ordinal) && Enum.TryParse(id[4..], out IconStyle style))
+        {
+            settings.IconStyle = style; SaveSettings(); return;
+        }
+        if (id == "IconColor")
+        {
+            using ColorDialog dialog = new() { Color = iconColor, FullOpen = true };
+            if (dialog.ShowDialog(this) == DialogResult.OK) { iconColor = dialog.Color; SaveSettings(); }
+            return;
+        }
+        if (id == "TrailColor")
+        {
+            using ColorDialog dialog = new() { Color = ReadColor(settings.TrailColor, Color.FromArgb(56, 223, 255)), FullOpen = true };
+            if (dialog.ShowDialog(this) == DialogResult.OK)
+            {
+                settings.TrailColor = ColorTranslator.ToHtml(dialog.Color);
+                trailColor = dialog.Color;
+                SaveSettings();
+            }
+            return;
+        }
+        if (id == "Resume") { screen = pauseReturn; return; }
+        if (id == "Retry") { RestartLevel(); return; }
+        if (id == "BackEditor") { screen = AppScreen.Editor; holding = false; return; }
     }
 
-    protected override void OnMouseClick(MouseEventArgs e)
+    private void PlayMainLevel()
     {
-        base.OnMouseClick(e);
-        if (e.Button != MouseButtons.Left) return;
-        if (mode == GameMode.Paused) mode = GameMode.Playing;
-        else if (mode is GameMode.Title or GameMode.Crashed or GameMode.Won) StartRun();
+        if (levels.Count == 0) { BeginNewEditor(); return; }
+        LevelEntry entry = levels.FirstOrDefault(e => e.IsBuiltIn) ?? levels[0];
+        StartLevel(entry.Level, entry.Path, entry.IsBuiltIn, false);
+    }
+
+    private void HandleMouseDown(object? sender, MouseEventArgs e)
+    {
+        Focus();
+        if (screen == AppScreen.Editor)
+        {
+            string? hit = buttons.LastOrDefault(kvp => kvp.Value.Contains(e.Location)).Key;
+            if (!string.IsNullOrEmpty(hit)) { HandleButton(hit); Invalidate(); return; }
+            if (EditorCanvas.Contains(e.Location))
+            {
+                if (e.Button == MouseButtons.Right)
+                {
+                    LevelObject? nearest = FindEditorObject(e.Location);
+                    if (nearest is not null) { currentLevel.Objects.Remove(nearest); if (ReferenceEquals(selectedObject, nearest)) selectedObject = null; }
+                }
+                else if (e.Button == MouseButtons.Left)
+                {
+                    if (editorTool == EditorTool.Select)
+                    {
+                        selectedObject = FindEditorObject(e.Location);
+                        draggingObject = selectedObject is not null;
+                    }
+                    else PlaceEditorObject(e.Location);
+                }
+                Invalidate();
+            }
+            return;
+        }
+        if (e.Button == MouseButtons.Left)
+        {
+            string? hit = buttons.LastOrDefault(kvp => kvp.Value.Contains(e.Location)).Key;
+            if (!string.IsNullOrEmpty(hit)) { HandleButton(hit); Invalidate(); return; }
+            if (screen == AppScreen.Playing) { if (!holding) pressEdge = true; holding = true; }
+            Invalidate();
+        }
+    }
+
+    private void HandleMouseUp(object? sender, MouseEventArgs e)
+    {
+        if (screen == AppScreen.Editor) { draggingObject = false; return; }
+        if (e.Button == MouseButtons.Left) holding = false;
+    }
+
+    private void HandleMouseMove(object? sender, MouseEventArgs e)
+    {
+        if (screen == AppScreen.Editor && draggingObject && selectedObject is not null)
+        {
+            PointF world = EditorPoint(e.Location);
+            selectedObject.X = Math.Clamp(world.X, 0, currentLevel.Length);
+            selectedObject.Y = Math.Clamp(world.Y, 45, 755);
+            Invalidate();
+        }
+    }
+
+    private void HandleMouseWheel(object? sender, MouseEventArgs e)
+    {
+        if (screen != AppScreen.Editor) return;
+        editorScroll = Math.Clamp(editorScroll - Math.Sign(e.Delta) * 300f, 0, Math.Max(0, currentLevel.Length - EditorCanvas.Width / EditorScaleX));
         Invalidate();
     }
 
+    private void PlaceEditorObject(Point location)
+    {
+        PointF p = EditorPoint(location);
+        LevelObject obj = new() { X = Math.Clamp(p.X, 0, currentLevel.Length), Y = Math.Clamp(p.Y, 45, 755) };
+        switch (editorTool)
+        {
+            case EditorTool.Block: obj.Type = LevelObjectType.Block; obj.Width = 72; obj.Height = 72; break;
+            case EditorTool.Spike: obj.Type = LevelObjectType.Spike; obj.Width = 58; obj.Height = 52; break;
+            case EditorTool.Gate: obj.Type = LevelObjectType.Gate; obj.Width = 68; obj.Height = 290; break;
+            case EditorTool.Color:
+                obj.Type = LevelObjectType.ColorTrigger; obj.Width = 44; obj.Height = 140; obj.Value = ColorTranslator.ToHtml(trailColor);
+                using (ColorDialog dialog = new() { Color = trailColor, FullOpen = true })
+                    if (dialog.ShowDialog(this) == DialogResult.OK) obj.Value = ColorTranslator.ToHtml(dialog.Color);
+                break;
+            case EditorTool.Wave: SetPortal(obj, PlayerMode.Wave); break;
+            case EditorTool.Cube: SetPortal(obj, PlayerMode.Cube); break;
+            case EditorTool.Ship: SetPortal(obj, PlayerMode.Ship); break;
+            case EditorTool.Spider: SetPortal(obj, PlayerMode.Spider); break;
+            default: return;
+        }
+        currentLevel.Objects.Add(obj);
+        selectedObject = obj;
+    }
+
+    private static void SetPortal(LevelObject obj, PlayerMode mode)
+    {
+        obj.Type = LevelObjectType.ModePortal; obj.Width = 48; obj.Height = 150; obj.Value = mode.ToString();
+    }
+
+    private PointF EditorPoint(Point location)
+    {
+        RectangleF canvas = EditorCanvas;
+        return new PointF(editorScroll + (location.X - canvas.X) / EditorScaleX,
+            (location.Y - canvas.Y) / canvas.Height * 800f);
+    }
+
+    private LevelObject? FindEditorObject(Point location)
+    {
+        RectangleF canvas = EditorCanvas;
+        float sx = EditorScaleX, sy = canvas.Height / 800f;
+        return currentLevel.Objects.Where(o =>
+            {
+                float x = canvas.X + (o.X - editorScroll) * sx;
+                float y = canvas.Y + o.Y * sy;
+                return Math.Abs(location.X - x) <= Math.Max(24, o.Width * sx * .6f) && Math.Abs(location.Y - y) <= Math.Max(24, o.Height * sy * .6f);
+            })
+            .OrderBy(o => Math.Abs(location.X - (canvas.X + (o.X - editorScroll) * sx)) + Math.Abs(location.Y - (canvas.Y + o.Y * sy)))
+            .FirstOrDefault();
+    }
+
+    private void HandleKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.M && screen is not AppScreen.Editor) { soundOn = !soundOn; e.Handled = true; Invalidate(); return; }
+        if (screen == AppScreen.Home)
+        {
+            if (e.KeyCode is Keys.Enter or Keys.Space) PlayMainLevel();
+            else if (e.KeyCode == Keys.L) screen = AppScreen.Levels;
+            else if (e.KeyCode == Keys.E) BeginNewEditor();
+            else if (e.KeyCode == Keys.O) OpenLevel();
+            else if (e.KeyCode == Keys.C) screen = AppScreen.Customize;
+        }
+        else if (screen == AppScreen.Levels)
+        {
+            if (e.KeyCode == Keys.Escape) screen = AppScreen.Home;
+            else if (e.KeyCode == Keys.Down) levelScroll = Math.Min(Math.Max(0, levels.Count - 1), levelScroll + 1);
+            else if (e.KeyCode == Keys.Up) levelScroll = Math.Max(0, levelScroll - 1);
+            else if (e.KeyCode == Keys.Enter && levelScroll < levels.Count) { LevelEntry entry = levels[levelScroll]; StartLevel(entry.Level, entry.Path, entry.IsBuiltIn, false); }
+        }
+        else if (screen == AppScreen.Editor)
+        {
+            if (e.Control && e.KeyCode == Keys.S) SaveLevel();
+            else if (e.Control && e.KeyCode == Keys.O) OpenLevel();
+            else if (e.KeyCode == Keys.F5) StartLevel(currentLevel, currentPath, editingBuiltIn, true);
+            else if (e.KeyCode == Keys.Escape) { LoadLevels(); screen = AppScreen.Levels; }
+            else if (e.KeyCode == Keys.Delete && selectedObject is not null) { currentLevel.Objects.Remove(selectedObject); selectedObject = null; }
+            else if (e.KeyCode == Keys.Left) editorScroll = Math.Max(0, editorScroll - 150);
+            else if (e.KeyCode == Keys.Right) editorScroll = Math.Min(Math.Max(0, currentLevel.Length - EditorCanvas.Width / EditorScaleX), editorScroll + 150);
+            else if (e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D9) editorTool = (EditorTool)((int)e.KeyCode - (int)Keys.D1);
+        }
+        else if (screen == AppScreen.Customize)
+        {
+            if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Enter) screen = AppScreen.Home;
+            else if (e.KeyCode == Keys.Left) settings.IconStyle = (IconStyle)(((int)settings.IconStyle + 3) % 4);
+            else if (e.KeyCode == Keys.Right) settings.IconStyle = (IconStyle)(((int)settings.IconStyle + 1) % 4);
+        }
+        else if (screen == AppScreen.Playing)
+        {
+            if (e.KeyCode == Keys.Escape) PauseGame();
+            else if (IsControlKey(e.KeyCode)) { if (!holding) pressEdge = true; holding = true; }
+        }
+        else if (screen == AppScreen.Paused)
+        {
+            if (e.KeyCode == Keys.Escape) screen = pauseReturn;
+            else if (e.KeyCode == Keys.E && playtest) screen = AppScreen.Editor;
+        }
+        else if (screen is AppScreen.Crashed or AppScreen.Won)
+        {
+            if (e.KeyCode == Keys.R || e.KeyCode == Keys.Space) RestartLevel();
+            else if (e.KeyCode == Keys.Escape) screen = AppScreen.Home;
+            else if (e.KeyCode == Keys.E && playtest) screen = AppScreen.Editor;
+        }
+        Invalidate();
+    }
+
+    private void HandleKeyUp(object? sender, KeyEventArgs e)
+    {
+        if (IsControlKey(e.KeyCode)) holding = false;
+    }
+
+    private static bool IsControlKey(Keys key) => key is Keys.Space or Keys.Up or Keys.W;
+
+    private sealed record TrailPoint(float WorldX, float Y);
+
     private sealed class Spark(float x, float y, float vx, float vy, float radius, float life)
     {
-        private float X = x, Y = y, Vx = vx, Vy = vy, Radius = radius, Life = life, MaxLife = life;
+        private float X = x, Y = y, Vx = vx, Vy = vy, Radius = radius;
+        public float Life { get; private set; } = life;
+        private readonly float MaxLife = life;
         public void Update(float dt) { X += Vx * dt; Y += Vy * dt; Vx *= .97f; Vy *= .97f; Life = Math.Max(0, Life - dt); }
         public void Draw(Graphics g)
         {
-            int alpha = (int)(Math.Clamp(Life / MaxLife, 0, 1) * 210);
-            using var b = new SolidBrush(Color.FromArgb(alpha, 63, 227, 255));
+            int alpha = (int)(Math.Clamp(Life / MaxLife, 0, 1) * 205);
+            using var b = new SolidBrush(Color.FromArgb(alpha, 68, 222, 255));
             g.FillEllipse(b, X - Radius, Y - Radius, Radius * 2, Radius * 2);
         }
     }
