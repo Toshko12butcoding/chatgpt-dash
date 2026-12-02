@@ -125,8 +125,30 @@ internal sealed class DashForm : Form
     {
         levels.Clear();
         AddLevelFiles(Path.Combine(AppContext.BaseDirectory, "Levels"), true);
+        if (!levels.Any(entry => entry.IsBuiltIn)) AddEmbeddedLevels();
         AddLevelFiles(UserLevelsDirectory, false);
         if (levels.Count == 0) levels.Add(new LevelEntry(CreateBlankLevel(), "", false));
+    }
+
+    private void AddEmbeddedLevels()
+    {
+        var assembly = typeof(DashForm).Assembly;
+        foreach (string resourceName in assembly.GetManifestResourceNames()
+                     .Where(name => name.EndsWith(LevelExtension, StringComparison.OrdinalIgnoreCase))
+                     .OrderBy(name => name, StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                using Stream? stream = assembly.GetManifestResourceStream(resourceName);
+                if (stream is null) continue;
+                using StreamReader reader = new(stream);
+                LevelData? level = JsonSerializer.Deserialize<LevelData>(reader.ReadToEnd(), LevelData.JsonOptions);
+                if (level is null) continue;
+                level.Validate();
+                levels.Add(new LevelEntry(level, "", true));
+            }
+            catch { }
+        }
     }
 
     private void AddLevelFiles(string directory, bool builtIn)
@@ -313,9 +335,10 @@ internal sealed class DashForm : Form
         {
             distance += WorldSpeed * dt;
             TriggerObjects();
+            float previousPlayerY = playerY;
             UpdatePlayer(dt);
             AddTrailPoint();
-            CheckCollisions();
+            CheckCollisions(previousPlayerY);
             if (screen == AppScreen.Playing && distance >= currentLevel.Length) FinishLevel();
         }
         if (screen is AppScreen.Crashed or AppScreen.Playing)
@@ -419,7 +442,7 @@ internal sealed class DashForm : Form
         if (trail.Count > 72) trail.RemoveAt(0);
     }
 
-    private void CheckCollisions()
+    private void CheckCollisions(float previousPlayerY)
     {
         if ((currentMode is PlayerMode.Wave or PlayerMode.Ship) && (playerY < CeilingY + PlayerSize || playerY > GroundY - PlayerSize))
         {
@@ -438,8 +461,21 @@ internal sealed class DashForm : Form
             switch (obj.Type)
             {
                 case LevelObjectType.Block:
-                    if (Math.Abs(playerY - obj.Y) < obj.Height * 0.5f + PlayerSize * 0.65f) { Crash(); return; }
-                    break;
+                    float blockTop = obj.Y - obj.Height * 0.5f;
+                    float blockBottom = obj.Y + obj.Height * 0.5f;
+                    bool overlapsBlock = playerY + PlayerSize > blockTop && playerY - PlayerSize < blockBottom;
+                    if (!overlapsBlock) break;
+                    // Cube blocks are platforms: a downward landing on the top is safe and
+                    // leaves the player grounded so they can jump again from the block.
+                    if (currentMode == PlayerMode.Cube && playerVelocity >= 0 && previousPlayerY + PlayerSize <= blockTop + 2f)
+                    {
+                        playerY = blockTop - PlayerSize;
+                        playerVelocity = 0;
+                        grounded = true;
+                        break;
+                    }
+                    Crash();
+                    return;
                 case LevelObjectType.Spike:
                     float nx = Math.Abs(PlayerX - screenX) / Math.Max(1f, obj.Width * 0.5f);
                     float spikeHalf = Math.Max(0, 1f - nx) * obj.Height * 0.5f;
@@ -547,23 +583,37 @@ internal sealed class DashForm : Form
 
     private void DrawLevels(Graphics g)
     {
-        float w = ClientSize.Width;
-        PageHeader(g, "LEVEL LIBRARY", "Choose a main level or open a community .cgdash.json file.");
-        float y = 150;
-        int shown = 0;
-        int maxRows = Math.Max(1, Math.Min(5, (int)Math.Floor((ClientSize.Height - 250) / 100f)));
-        for (int i = levelScroll; i < levels.Count && shown < maxRows; i++, shown++)
+        float w = ClientSize.Width, h = ClientSize.Height;
+        PageHeader(g, "LEVEL LIBRARY", "Five main levels plus your community levels. Use ← / → or the side buttons to browse.");
+        const int visibleCards = 3;
+        int maxStart = Math.Max(0, levels.Count - visibleCards);
+        levelScroll = Math.Clamp(levelScroll, 0, maxStart);
+        float cardTop = 188, cardHeight = Math.Min(366, h - 330);
+        float regionX = 94, regionWidth = w - 188, gap = 18;
+        float cardWidth = (regionWidth - gap * (visibleCards - 1)) / visibleCards;
+        int lastVisible = Math.Min(levels.Count, levelScroll + visibleCards);
+        Pill(g, $"{levelScroll + 1}–{lastVisible}  /  {levels.Count}", w / 2 - 62, 145, 124, 25, Color.FromArgb(34, 65, 183, 221));
+        for (int slot = 0; slot < visibleCards; slot++)
         {
-            LevelEntry entry = levels[i];
-            RectangleF r = new(70, y + shown * 100, w - 140, 82);
-            Glass(g, r, Color.FromArgb(130, 13, 23, 45), Color.FromArgb(48, 113, 170, 210));
-            string badge = entry.IsBuiltIn ? "MAIN LEVEL" : "COMMUNITY LEVEL";
-            Pill(g, badge, r.X + 18, r.Y + 14, entry.IsBuiltIn ? 100 : 138, 23, Color.FromArgb(39, 43, 205, 230));
-            using (var b = new SolidBrush(Color.FromArgb(244, 232, 245, 255))) g.DrawString(entry.Level.Name, body, b, r.X + 174, r.Y + 16);
-            using (var b = new SolidBrush(Color.FromArgb(128, 164, 186, 210))) g.DrawString("By " + entry.Level.Creator + "  ·  " + entry.Level.StartMode + "  ·  " + entry.Level.Objects.Count + " objects", tiny, b, r.X + 174, r.Y + 44);
-            Button(g, "EditLevel" + i, "EDIT", new RectangleF(r.Right - 214, r.Y + 20, 84, 42), false);
-            Button(g, "PlayLevel" + i, "PLAY", new RectangleF(r.Right - 112, r.Y + 20, 94, 42), true);
+            int index = levelScroll + slot;
+            if (index >= levels.Count) break;
+            LevelEntry entry = levels[index];
+            RectangleF card = new(regionX + slot * (cardWidth + gap), cardTop, cardWidth, cardHeight);
+            Glass(g, card, Color.FromArgb(166, 13, 23, 45), Color.FromArgb(57, 113, 170, 210));
+            Pill(g, entry.IsBuiltIn ? "MAIN LEVEL" : "COMMUNITY", card.X + 17, card.Y + 17, entry.IsBuiltIn ? 106 : 112, 24, Color.FromArgb(39, 43, 205, 230));
+            Pill(g, (index + 1).ToString("00"), card.Right - 51, card.Y + 17, 34, 24, Color.FromArgb(30, 116, 144, 188));
+            using (var b = new SolidBrush(Color.FromArgb(244, 232, 245, 255))) g.DrawString(entry.Level.Name, body, b, card.X + 19, card.Y + 69);
+            using (var b = new SolidBrush(Color.FromArgb(133, 164, 186, 210))) g.DrawString("By " + entry.Level.Creator, tiny, b, card.X + 20, card.Y + 96);
+            Pill(g, "START  " + entry.Level.StartMode.ToString().ToUpperInvariant(), card.X + 18, card.Y + 138, Math.Min(card.Width - 36, 152), 27, Color.FromArgb(34, 47, 215, 164));
+            using (var b = new SolidBrush(Color.FromArgb(154, 174, 195, 220)))
+                g.DrawString(entry.Level.Objects.Count + " objects  ·  " + entry.Level.Length.ToString("0") + " units", tiny, b, card.X + 20, card.Y + 184);
+            float actionWidth = (card.Width - 52) / 2;
+            float actionY = card.Bottom - 65;
+            Button(g, "EditLevel" + index, "EDIT", new RectangleF(card.X + 18, actionY, actionWidth, 43), false);
+            Button(g, "PlayLevel" + index, "PLAY", new RectangleF(card.X + 34 + actionWidth, actionY, actionWidth, 43), true);
         }
+        Button(g, "LevelsPrev", "‹", new RectangleF(31, cardTop + cardHeight / 2 - 27, 48, 54), false);
+        Button(g, "LevelsNext", "›", new RectangleF(w - 79, cardTop + cardHeight / 2 - 27, 48, 54), false);
         Button(g, "LevelsBack", "BACK", new RectangleF(72, ClientSize.Height - 84, 118, 44), false);
         Button(g, "LevelsOpen", "OPEN LEVEL FILE", new RectangleF(212, ClientSize.Height - 84, 188, 44), false);
         Button(g, "LevelsNew", "NEW LEVEL", new RectangleF(414, ClientSize.Height - 84, 150, 44), false);
@@ -868,12 +918,16 @@ internal sealed class DashForm : Form
     {
         float w = ClientSize.Width, h = ClientSize.Height;
         Overlay(g);
-        RectangleF box = new(w / 2 - 235, h / 2 - 154, 470, 308);
+        RectangleF box = new(w / 2 - 235, h / 2 - 168, 470, 336);
         Glass(g, box, Color.FromArgb(246, 12, 23, 40), Color.FromArgb(110, 97, 255, 186));
         Pill(g, "LEVEL CLEAR", box.X + 30, box.Y + 25, 104, 27, Color.FromArgb(43, 72, 213, 155));
         using (var b = new SolidBrush(Color.FromArgb(250, 236, 255, 246))) g.DrawString("100%", title, b, box.X + 31, box.Y + 73);
         using (var b = new SolidBrush(Color.FromArgb(166, 181, 211, 195))) g.DrawString(currentLevel.Name + " complete!", body, b, box.X + 34, box.Y + 157);
-        Button(g, "Retry", "PLAY AGAIN  ·  R", new RectangleF(box.X + 30, box.Y + 205, box.Width - 60, 43), true);
+        float buttonY = box.Bottom - 58;
+        Button(g, "WinHome", "MAIN MENU", new RectangleF(box.X + 24, buttonY, 120, 42), false);
+        Button(g, "Retry", "PLAY AGAIN", new RectangleF(box.X + 154, buttonY, 130, 42), true);
+        bool hasNextMain = editingBuiltIn && !playtest && levels.Any(entry => entry.IsBuiltIn);
+        if (hasNextMain) Button(g, "WinNext", "NEXT LEVEL", new RectangleF(box.X + 294, buttonY, 152, 42), false);
         if (playtest) Button(g, "BackEditor", "RETURN TO EDITOR  ·  E", new RectangleF(box.X + 85, box.Bottom + 15, box.Width - 170, 34), false);
     }
 
@@ -959,6 +1013,8 @@ internal sealed class DashForm : Form
         if (id == "HomeCustomize") { screen = AppScreen.Customize; return; }
         if (id == "HomeDownload" || id == "LevelsDownload") { DownloadLevels(); return; }
         if (id == "LevelsBack" || id == "CustomizeBack") { screen = AppScreen.Home; return; }
+        if (id == "LevelsPrev") { levelScroll = Math.Max(0, levelScroll - 1); return; }
+        if (id == "LevelsNext") { levelScroll = Math.Min(Math.Max(0, levels.Count - 3), levelScroll + 1); return; }
         if (id == "EditorBack") { LoadLevels(); screen = AppScreen.Levels; return; }
         if (id == "EditorRename") { RenameLevel(); return; }
         if (id == "EditorSave") { SaveLevel(); return; }
@@ -1005,6 +1061,8 @@ internal sealed class DashForm : Form
         }
         if (id == "Resume") { screen = pauseReturn; return; }
         if (id == "Retry") { RestartLevel(); return; }
+        if (id == "WinHome") { holding = false; screen = AppScreen.Home; return; }
+        if (id == "WinNext") { PlayNextMainLevel(); return; }
         if (id == "BackEditor") { screen = AppScreen.Editor; holding = false; return; }
     }
 
@@ -1013,6 +1071,16 @@ internal sealed class DashForm : Form
         if (levels.Count == 0) { BeginNewEditor(); return; }
         LevelEntry entry = levels.FirstOrDefault(e => e.IsBuiltIn) ?? levels[0];
         StartLevel(entry.Level, entry.Path, entry.IsBuiltIn, false);
+    }
+
+    private void PlayNextMainLevel()
+    {
+        LevelEntry[] mainLevels = levels.Where(entry => entry.IsBuiltIn).ToArray();
+        if (mainLevels.Length == 0) { screen = AppScreen.Levels; return; }
+        int currentIndex = Array.FindIndex(mainLevels, entry =>
+            string.Equals(entry.Level.Name, currentLevel.Name, StringComparison.OrdinalIgnoreCase));
+        LevelEntry next = mainLevels[(currentIndex + 1 + mainLevels.Length) % mainLevels.Length];
+        StartLevel(next.Level, next.Path, next.IsBuiltIn, false);
     }
 
     private void HandleMouseDown(object? sender, MouseEventArgs e)
@@ -1070,6 +1138,13 @@ internal sealed class DashForm : Form
 
     private void HandleMouseWheel(object? sender, MouseEventArgs e)
     {
+        if (screen == AppScreen.Levels)
+        {
+            int direction = e.Delta < 0 ? 1 : -1;
+            levelScroll = Math.Clamp(levelScroll + direction, 0, Math.Max(0, levels.Count - 3));
+            Invalidate();
+            return;
+        }
         if (screen != AppScreen.Editor) return;
         editorScroll = Math.Clamp(editorScroll - Math.Sign(e.Delta) * 300f, 0, Math.Max(0, currentLevel.Length - EditorCanvas.Width / EditorScaleX));
         Invalidate();
@@ -1139,8 +1214,8 @@ internal sealed class DashForm : Form
         else if (screen == AppScreen.Levels)
         {
             if (e.KeyCode == Keys.Escape) screen = AppScreen.Home;
-            else if (e.KeyCode == Keys.Down) levelScroll = Math.Min(Math.Max(0, levels.Count - 1), levelScroll + 1);
-            else if (e.KeyCode == Keys.Up) levelScroll = Math.Max(0, levelScroll - 1);
+            else if (e.KeyCode is Keys.Right or Keys.Down) levelScroll = Math.Min(Math.Max(0, levels.Count - 3), levelScroll + 1);
+            else if (e.KeyCode is Keys.Left or Keys.Up) levelScroll = Math.Max(0, levelScroll - 1);
             else if (e.KeyCode == Keys.Enter && levelScroll < levels.Count) { LevelEntry entry = levels[levelScroll]; StartLevel(entry.Level, entry.Path, entry.IsBuiltIn, false); }
         }
         else if (screen == AppScreen.Editor)
@@ -1172,8 +1247,9 @@ internal sealed class DashForm : Form
         }
         else if (screen is AppScreen.Crashed or AppScreen.Won)
         {
-            if (e.KeyCode == Keys.R || e.KeyCode == Keys.Space) RestartLevel();
-            else if (e.KeyCode == Keys.Escape) screen = AppScreen.Home;
+            if (screen == AppScreen.Won && e.KeyCode == Keys.N && editingBuiltIn && !playtest) PlayNextMainLevel();
+            else if (e.KeyCode == Keys.R || e.KeyCode == Keys.Space) RestartLevel();
+            else if (e.KeyCode is Keys.Escape or Keys.H) screen = AppScreen.Home;
             else if (e.KeyCode == Keys.E && playtest) screen = AppScreen.Editor;
         }
         Invalidate();
@@ -1202,3 +1278,4 @@ internal sealed class DashForm : Form
         }
     }
 }
+
