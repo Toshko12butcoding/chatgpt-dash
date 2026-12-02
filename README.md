@@ -1,6 +1,6 @@
 # ChatGPT Dash
 
-ChatGPT Dash is a small Windows rhythm platformer with a built-in level editor. It includes four movement modes (Wave, Cube, Ship, and Spider), color triggers, player icon and trail customization, three main levels, and import/export for shareable level files.
+ChatGPT Dash is a small Windows rhythm platformer with a built-in level editor. It includes four movement modes (Wave, Cube, Ship, and Spider), color triggers, player icon and trail customization, five main levels, and import/export for shareable level files.
 
 ## Downloads
 
@@ -23,6 +23,8 @@ The editor can open a level file from any folder. Custom levels are also listed 
 - **Ship:** hold to thrust upward; release to fall.
 - **Spider:** press to flip between floor and ceiling.
 - **Escape:** pause while playing.
+- **After clearing a main level:** choose **Next Level** or press N; choose **Main Menu** or press Escape.
+- **Level library:** browse levels with the left/right arrow buttons, Left/Right keys, or the mouse wheel.
 
 ## Level files
 
@@ -30,10 +32,11 @@ The `.cgdash.json` format is documented in [LEVEL_FORMAT.md](LEVEL_FORMAT.md). I
 
 ## Build from source
 
-The source targets .NET 10 Windows Forms and can be published as a self-contained Windows x64 app with:
+The source targets .NET 10 Windows Forms and can be published as a self-contained Windows x64 app with the main levels embedded in the executable:
 
 ```powershell
 dotnet publish .\WaveShift.csproj --configuration Release --runtime win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
 ```
 
-Main level JSON files under `Levels/` are included beside the published app.
+Main level JSON files under `Levels/` are embedded in the executable, so downloading the EXE alone includes the main levels. The separate level pack is for sharing or importing the files into the editor.
+
