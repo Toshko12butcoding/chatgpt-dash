@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "name": "Skyline Circuit",
+  "creator": "ChatGPT Dash",
+  "length": 7600,
+  "startMode": "Wave",
+  "startY": 400,
+  "backgroundColor": "#0B1022",
+  "trailColor": "#55F2D1",
+  "objects": [
+    { "type": "Gate", "x": 820, "y": 365, "width": 66, "height": 310, "value": "" },
+    { "type": "ColorTrigger", "x": 1320, "y": 400, "width": 42, "height": 140, "value": "#55F2D1" },
+    { "type": "Gate", "x": 1820, "y": 465, "width": 66, "height": 300, "value": "" },
+    { "type": "ModePortal", "x": 2450, "y": 400, "width": 48, "height": 150, "value": "Cube" },
+    { "type": "Spike", "x": 2980, "y": 668, "width": 58, "height": 48, "value": "" },
+    { "type": "Block", "x": 3500, "y": 650, "width": 78, "height": 96, "value": "" },
+    { "type": "ModePortal", "x": 4080, "y": 400, "width": 48, "height": 150, "value": "Ship" },
+    { "type": "ColorTrigger", "x": 4440, "y": 400, "width": 42, "height": 140, "value": "#FF8A5C" },
+    { "type": "Gate", "x": 4840, "y": 385, "width": 72, "height": 310, "value": "" },
+    { "type": "ModePortal", "x": 5480, "y": 400, "width": 48, "height": 150, "value": "Wave" },
+    { "type": "Gate", "x": 5980, "y": 475, "width": 72, "height": 300, "value": "" },
+    { "type": "Gate", "x": 6610, "y": 330, "width": 72, "height": 290, "value": "" },
+    { "type": "ColorTrigger", "x": 7060, "y": 400, "width": 42, "height": 140, "value": "#A68CFF" }
+  ]
+}
+
