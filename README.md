@@ -1,6 +1,6 @@
 # Wave Shift
 
-Wave Shift is a small, original wave-runner arcade game inspired by geometric rhythm platformers. Hold **Space**, **Up**, **W**, or the left mouse button to climb. Release to dive. Slip through the glowing gates, reach the finish, and beat your personal best.
+Wave Shift is a small, wave-runner arcade game inspired by Geometry Dash. Hold **Space**, **Up**, **W**, or the left mouse button to climb. Release to dive. Slip through the glowing gates, reach the finish, and beat your personal best.
 
 ## Play
 
@@ -23,4 +23,4 @@ dotnet publish .\WaveShift.csproj -c Release -r win-x64 --self-contained true -p
 
 The standalone executable is `dist\WaveShift.exe`.
 
-For players, download **WaveShift.exe** from the project's GitHub Releases page. It is a self-contained Windows x64 build and does not need the .NET runtime installed separately.
+For players, download **WaveShift.exe** from the project's GitHub Releases page. It is a self-contained Windows x64 build and maybe does need the .NET runtime installed separately.
