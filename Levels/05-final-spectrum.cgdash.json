@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "name": "Final Spectrum",
+  "creator": "ChatGPT Dash",
+  "length": 8200,
+  "startMode": "Wave",
+  "startY": 400,
+  "backgroundColor": "#100D24",
+  "trailColor": "#FFC857",
+  "objects": [
+    { "type": "Gate", "x": 780, "y": 435, "width": 68, "height": 310, "value": "" },
+    { "type": "Gate", "x": 1380, "y": 325, "width": 68, "height": 300, "value": "" },
+    { "type": "ColorTrigger", "x": 1900, "y": 400, "width": 44, "height": 140, "value": "#FFC857" },
+    { "type": "ModePortal", "x": 2380, "y": 400, "width": 48, "height": 150, "value": "Spider" },
+    { "type": "ColorTrigger", "x": 2900, "y": 400, "width": 44, "height": 140, "value": "#FF6B9E" },
+    { "type": "ModePortal", "x": 3350, "y": 400, "width": 48, "height": 150, "value": "Cube" },
+    { "type": "Spike", "x": 3820, "y": 668, "width": 58, "height": 48, "value": "" },
+    { "type": "Block", "x": 4260, "y": 650, "width": 78, "height": 96, "value": "" },
+    { "type": "ModePortal", "x": 4770, "y": 400, "width": 48, "height": 150, "value": "Ship" },
+    { "type": "Gate", "x": 5290, "y": 365, "width": 72, "height": 310, "value": "" },
+    { "type": "Gate", "x": 5840, "y": 465, "width": 72, "height": 300, "value": "" },
+    { "type": "ColorTrigger", "x": 6280, "y": 400, "width": 44, "height": 140, "value": "#70E8FF" },
+    { "type": "ModePortal", "x": 6600, "y": 400, "width": 48, "height": 150, "value": "Wave" },
+    { "type": "Gate", "x": 7100, "y": 350, "width": 72, "height": 300, "value": "" },
+    { "type": "Gate", "x": 7610, "y": 465, "width": 72, "height": 300, "value": "" }
+  ]
+}
+
