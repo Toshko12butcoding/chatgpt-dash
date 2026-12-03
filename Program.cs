@@ -16,7 +16,7 @@ internal static class Program
     }
 }
 
-internal enum AppScreen { Home, Levels, Editor, Customize, Playing, Paused, Crashed, Won }
+internal enum AppScreen { Home, Levels, MyLevels, Editor, Customize, Playing, Paused, Crashed, Won }
 
 internal sealed class DashForm : Form
 {
@@ -43,6 +43,7 @@ internal sealed class DashForm : Form
 
     private AppScreen screen = AppScreen.Home;
     private AppScreen pauseReturn = AppScreen.Playing;
+    private AppScreen editorExitScreen = AppScreen.Levels;
     private LevelData currentLevel = new();
     private PlayerSettings settings = new();
     private string? currentPath;
@@ -205,15 +206,31 @@ internal sealed class DashForm : Form
         Focus();
     }
 
-    private void BeginNewEditor()
+    private void BeginNewEditor(AppScreen returnTo = AppScreen.Levels)
     {
+        string? levelName = PromptLevelName("My First Level", "Create and save level");
+        if (levelName is null) return;
         currentLevel = CreateBlankLevel();
-        currentPath = null;
+        currentLevel.Name = levelName[..Math.Min(60, levelName.Length)];
         editingBuiltIn = false;
         playtest = false;
         selectedObject = null;
         editorScroll = 0;
         editorTool = EditorTool.Select;
+        editorExitScreen = returnTo;
+        try
+        {
+            Directory.CreateDirectory(UserLevelsDirectory);
+            currentPath = GetAvailableLevelPath(currentLevel.Name);
+            WriteLevelToFile(currentPath);
+            LoadLevels();
+        }
+        catch (Exception ex)
+        {
+            currentPath = null;
+            MessageBox.Show(this, "The level editor opened, but the new level could not be saved yet. Use Save to choose a file location.\n\n" + ex.Message,
+                "ChatGPT Dash", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
         screen = AppScreen.Editor;
         Focus();
     }
@@ -266,11 +283,7 @@ internal sealed class DashForm : Form
         }
         try
         {
-            currentLevel.Validate();
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.WriteAllText(target, JsonSerializer.Serialize(currentLevel, LevelData.JsonOptions));
-            currentPath = target;
-            editingBuiltIn = false;
+            WriteLevelToFile(target);
             LoadLevels();
             MessageBox.Show(this, "Level saved. Share the .cgdash.json file so someone else can open, edit, and play it.",
                 "ChatGPT Dash", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -281,6 +294,39 @@ internal sealed class DashForm : Form
         }
     }
 
+    private void WriteLevelToFile(string target)
+    {
+        currentLevel.Validate();
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.WriteAllText(target, JsonSerializer.Serialize(currentLevel, LevelData.JsonOptions));
+        currentPath = target;
+        editingBuiltIn = false;
+    }
+
+    private void AutoSaveLevel()
+    {
+        if (screen != AppScreen.Editor || editingBuiltIn || string.IsNullOrWhiteSpace(currentPath)) return;
+        try
+        {
+            WriteLevelToFile(currentPath);
+            LoadLevels();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Could not autosave this level. Use Save to choose a different location.\n\n" + ex.Message,
+                "ChatGPT Dash", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private string GetAvailableLevelPath(string name)
+    {
+        string safeName = SafeFileName(name);
+        string path = Path.Combine(UserLevelsDirectory, safeName + LevelExtension);
+        for (int copy = 2; File.Exists(path); copy++)
+            path = Path.Combine(UserLevelsDirectory, safeName + " (" + copy + ")" + LevelExtension);
+        return path;
+    }
+
     private static string SafeFileName(string name)
     {
         string invalid = new(Path.GetInvalidFileNameChars());
@@ -288,28 +334,40 @@ internal sealed class DashForm : Form
         return string.IsNullOrWhiteSpace(safe) ? "Untitled-Level" : safe;
     }
 
-    private void RenameLevel()
+    private string? PromptLevelName(string initialName, string buttonText)
     {
         using Form dialog = new()
         {
-            Text = "Level name",
+            Text = "Name your level",
             FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterParent,
             ClientSize = new Size(390, 125),
             MinimizeBox = false,
             MaximizeBox = false
         };
-        TextBox box = new() { Text = currentLevel.Name, Left = 18, Top = 18, Width = 350 };
-        Button ok = new() { Text = "Save name", Left = 262, Top = 63, Width = 106, DialogResult = DialogResult.OK };
+        TextBox box = new() { Text = initialName, Left = 18, Top = 18, Width = 350, MaxLength = 60 };
+        Button ok = new() { Text = buttonText, Left = 236, Top = 63, Width = 132, DialogResult = DialogResult.OK };
         dialog.Controls.Add(box);
         dialog.Controls.Add(ok);
         dialog.AcceptButton = ok;
-        if (dialog.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(box.Text))
-        {
-            string value = box.Text.Trim();
-            currentLevel.Name = value[..Math.Min(60, value.Length)];
-        }
+        dialog.Shown += (_, _) => { box.Focus(); box.SelectAll(); };
+        return dialog.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(box.Text)
+            ? box.Text.Trim()[..Math.Min(60, box.Text.Trim().Length)]
+            : null;
     }
+
+    private void RenameLevel()
+    {
+        string? name = PromptLevelName(currentLevel.Name, "Save name");
+        if (name is null) return;
+        currentLevel.Name = name;
+        AutoSaveLevel();
+    }
+
+    private LevelEntry[] UserLevelEntries() => levels
+        .Where(entry => !entry.IsBuiltIn && !string.IsNullOrWhiteSpace(entry.Path))
+        .OrderBy(entry => entry.Level.Name, StringComparer.OrdinalIgnoreCase)
+        .ToArray();
 
     private void DownloadLevels()
     {
@@ -525,6 +583,7 @@ internal sealed class DashForm : Form
         {
             case AppScreen.Home: DrawHome(g); break;
             case AppScreen.Levels: DrawLevels(g); break;
+            case AppScreen.MyLevels: DrawMyLevels(g); break;
             case AppScreen.Editor: DrawEditor(g); break;
             case AppScreen.Customize: DrawCustomize(g); break;
             case AppScreen.Playing: DrawGame(g); break;
@@ -572,12 +631,14 @@ internal sealed class DashForm : Form
         using (var b = new SolidBrush(Color.FromArgb(247, 232, 245, 255))) g.DrawString(levels.Count > 0 ? levels[0].Level.Name : "First Run", h2, b, cardX + 29, cardY + 49);
         using (var b = new SolidBrush(Color.FromArgb(135, 166, 188, 213))) g.DrawString("16-bit rhythm. Your levels. Your icons.", body, b, cardX + 31, cardY + 93);
         float bx = cardX + 28, bw = cardW - 56, bh = 49, by = cardY + 143;
+        float step = Math.Min(62, (cardH - 143 - 20 - bh) / 6f);
         Button(g, "HomePlay", "PLAY MAIN LEVEL", new RectangleF(bx, by, bw, bh), true);
-        Button(g, "HomeLevels", "LEVEL LIBRARY", new RectangleF(bx, by + 62, bw, bh), false);
-        Button(g, "HomeEditor", "CREATE A LEVEL", new RectangleF(bx, by + 124, bw, bh), false);
-        Button(g, "HomeOpen", "OPEN A LEVEL FILE", new RectangleF(bx, by + 186, bw, bh), false);
-        Button(g, "HomeCustomize", "CUSTOMIZE ICON + TRAIL", new RectangleF(bx, by + 248, bw, bh), false);
-        Button(g, "HomeDownload", "DOWNLOAD MAIN LEVELS", new RectangleF(bx, by + 310, bw, bh), false);
+        Button(g, "HomeLevels", "LEVEL LIBRARY", new RectangleF(bx, by + step, bw, bh), false);
+        Button(g, "HomeYourLevels", "YOUR LEVELS", new RectangleF(bx, by + step * 2, bw, bh), false);
+        Button(g, "HomeEditor", "CREATE A LEVEL", new RectangleF(bx, by + step * 3, bw, bh), false);
+        Button(g, "HomeOpen", "OPEN A LEVEL FILE", new RectangleF(bx, by + step * 4, bw, bh), false);
+        Button(g, "HomeCustomize", "CUSTOMIZE ICON + TRAIL", new RectangleF(bx, by + step * 5, bw, bh), false);
+        Button(g, "HomeDownload", "DOWNLOAD MAIN LEVELS", new RectangleF(bx, by + step * 6, bw, bh), false);
         using (var b = new SolidBrush(Color.FromArgb(108, 157, 181, 207))) g.DrawString("Space / click to rise in Wave mode  ·  M sound", tiny, b, 65, h - 43);
     }
 
@@ -617,14 +678,66 @@ internal sealed class DashForm : Form
         Button(g, "LevelsBack", "BACK", new RectangleF(72, ClientSize.Height - 84, 118, 44), false);
         Button(g, "LevelsOpen", "OPEN LEVEL FILE", new RectangleF(212, ClientSize.Height - 84, 188, 44), false);
         Button(g, "LevelsNew", "NEW LEVEL", new RectangleF(414, ClientSize.Height - 84, 150, 44), false);
+        Button(g, "LevelsMy", "YOUR LEVELS", new RectangleF(580, ClientSize.Height - 84, 164, 44), false);
         Button(g, "LevelsDownload", "DOWNLOAD MAIN LEVEL PACK", new RectangleF(w - 356, ClientSize.Height - 84, 284, 44), true);
         using (var b = new SolidBrush(Color.FromArgb(96, 151, 174, 199))) g.DrawString("Share levels by sending the .cgdash.json file. Open it to edit or play.", tiny, b, 72, ClientSize.Height - 111);
+    }
+
+    private void DrawMyLevels(Graphics g)
+    {
+        float w = ClientSize.Width, h = ClientSize.Height;
+        LevelEntry[] mine = UserLevelEntries();
+        PageHeader(g, "YOUR LEVELS", "Saved in %LOCALAPPDATA%\\ChatGPTDash\\Levels. Your edits autosave here.");
+        const int visibleCards = 3;
+        int maxStart = Math.Max(0, mine.Length - visibleCards);
+        levelScroll = Math.Clamp(levelScroll, 0, maxStart);
+
+        if (mine.Length == 0)
+        {
+            RectangleF empty = new(w / 2 - 260, 220, 520, 200);
+            Glass(g, empty, Color.FromArgb(140, 13, 23, 45), Color.FromArgb(48, 113, 170, 210));
+            using (var b = new SolidBrush(Color.FromArgb(245, 232, 245, 255))) g.DrawString("No saved levels yet", h2, b, empty.X + 32, empty.Y + 38);
+            using (var b = new SolidBrush(Color.FromArgb(140, 164, 186, 210))) g.DrawString("Choose Create a Level. Name it, and it will appear here.", body, b, empty.X + 34, empty.Y + 105);
+        }
+        else
+        {
+            float cardTop = 188, cardHeight = Math.Min(366, h - 330);
+            float regionX = 94, regionWidth = w - 188, gap = 18;
+            float cardWidth = (regionWidth - gap * (visibleCards - 1)) / visibleCards;
+            int lastVisible = Math.Min(mine.Length, levelScroll + visibleCards);
+            Pill(g, $"{levelScroll + 1}–{lastVisible}  /  {mine.Length}", w / 2 - 62, 145, 124, 25, Color.FromArgb(34, 65, 183, 221));
+            for (int slot = 0; slot < visibleCards; slot++)
+            {
+                int mineIndex = levelScroll + slot;
+                if (mineIndex >= mine.Length) break;
+                LevelEntry entry = mine[mineIndex];
+                int index = levels.IndexOf(entry);
+                RectangleF card = new(regionX + slot * (cardWidth + gap), cardTop, cardWidth, cardHeight);
+                Glass(g, card, Color.FromArgb(166, 13, 23, 45), Color.FromArgb(57, 113, 170, 210));
+                Pill(g, "YOUR LEVEL", card.X + 17, card.Y + 17, 106, 24, Color.FromArgb(39, 43, 205, 230));
+                using (var b = new SolidBrush(Color.FromArgb(244, 232, 245, 255))) g.DrawString(entry.Level.Name, body, b, card.X + 19, card.Y + 69);
+                using (var b = new SolidBrush(Color.FromArgb(133, 164, 186, 210))) g.DrawString("By " + entry.Level.Creator, tiny, b, card.X + 20, card.Y + 96);
+                Pill(g, "START  " + entry.Level.StartMode.ToString().ToUpperInvariant(), card.X + 18, card.Y + 138, Math.Min(card.Width - 36, 152), 27, Color.FromArgb(34, 47, 215, 164));
+                using (var b = new SolidBrush(Color.FromArgb(154, 174, 195, 220)))
+                    g.DrawString(entry.Level.Objects.Count + " objects  ·  " + entry.Level.Length.ToString("0") + " units", tiny, b, card.X + 20, card.Y + 184);
+                float actionWidth = (card.Width - 52) / 2;
+                float actionY = card.Bottom - 65;
+                Button(g, "MyEdit" + index, "EDIT", new RectangleF(card.X + 18, actionY, actionWidth, 43), false);
+                Button(g, "MyPlay" + index, "PLAY", new RectangleF(card.X + 34 + actionWidth, actionY, actionWidth, 43), true);
+            }
+            Button(g, "MyLevelsPrev", "‹", new RectangleF(31, cardTop + cardHeight / 2 - 27, 48, 54), false);
+            Button(g, "MyLevelsNext", "›", new RectangleF(w - 79, cardTop + cardHeight / 2 - 27, 48, 54), false);
+        }
+        Button(g, "MyLevelsBack", "BACK", new RectangleF(72, h - 84, 118, 44), false);
+        Button(g, "MyLevelsOpen", "OPEN LEVEL FILE", new RectangleF(212, h - 84, 188, 44), false);
+        Button(g, "MyLevelsNew", "NEW LEVEL", new RectangleF(414, h - 84, 150, 44), true);
     }
 
     private void DrawEditor(Graphics g)
     {
         float w = ClientSize.Width, h = ClientSize.Height;
-        PageHeader(g, "LEVEL EDITOR", currentLevel.Name + "   ·   Click to place, drag to move, right-click to remove.");
+        string saveHint = editingBuiltIn ? "Save to create your copy." : "Edits autosave to Your Levels.";
+        PageHeader(g, "LEVEL EDITOR", currentLevel.Name + "   ·   Click to place, drag to move, right-click to remove.   ·   " + saveHint);
         string[] labels = ["SELECT", "BLOCK", "SPIKE", "GATE", "COLOR", "WAVE", "CUBE", "SHIP", "SPIDER"];
         EditorTool[] tools = [EditorTool.Select, EditorTool.Block, EditorTool.Spike, EditorTool.Gate, EditorTool.Color, EditorTool.Wave, EditorTool.Cube, EditorTool.Ship, EditorTool.Spider];
         for (int i = 0; i < tools.Length; i++)
@@ -1008,14 +1121,23 @@ internal sealed class DashForm : Form
     {
         if (id == "HomePlay") { PlayMainLevel(); return; }
         if (id == "HomeLevels") { levelScroll = 0; screen = AppScreen.Levels; return; }
-        if (id == "HomeEditor" || id == "LevelsNew") { BeginNewEditor(); return; }
-        if (id == "HomeOpen" || id == "LevelsOpen" || id == "EditorOpen") { OpenLevel(); return; }
+        if (id == "HomeYourLevels" || id == "LevelsMy") { LoadLevels(); levelScroll = 0; screen = AppScreen.MyLevels; return; }
+        if (id == "HomeEditor") { BeginNewEditor(AppScreen.Home); return; }
+        if (id == "LevelsNew") { BeginNewEditor(AppScreen.Levels); return; }
+        if (id == "MyLevelsNew") { BeginNewEditor(AppScreen.MyLevels); return; }
+        if (id == "HomeOpen") { editorExitScreen = AppScreen.Home; OpenLevel(); return; }
+        if (id == "LevelsOpen") { editorExitScreen = AppScreen.Levels; OpenLevel(); return; }
+        if (id == "MyLevelsOpen") { editorExitScreen = AppScreen.MyLevels; OpenLevel(); return; }
+        if (id == "EditorOpen") { OpenLevel(); return; }
         if (id == "HomeCustomize") { screen = AppScreen.Customize; return; }
         if (id == "HomeDownload" || id == "LevelsDownload") { DownloadLevels(); return; }
         if (id == "LevelsBack" || id == "CustomizeBack") { screen = AppScreen.Home; return; }
+        if (id == "MyLevelsBack") { screen = AppScreen.Home; return; }
         if (id == "LevelsPrev") { levelScroll = Math.Max(0, levelScroll - 1); return; }
         if (id == "LevelsNext") { levelScroll = Math.Min(Math.Max(0, levels.Count - 3), levelScroll + 1); return; }
-        if (id == "EditorBack") { LoadLevels(); screen = AppScreen.Levels; return; }
+        if (id == "MyLevelsPrev") { levelScroll = Math.Max(0, levelScroll - 1); return; }
+        if (id == "MyLevelsNext") { levelScroll = Math.Min(Math.Max(0, UserLevelEntries().Length - 3), levelScroll + 1); return; }
+        if (id == "EditorBack") { LoadLevels(); screen = editorExitScreen; return; }
         if (id == "EditorRename") { RenameLevel(); return; }
         if (id == "EditorSave") { SaveLevel(); return; }
         if (id == "EditorPlay") { StartLevel(currentLevel, currentPath, editingBuiltIn, true); return; }
@@ -1023,10 +1145,11 @@ internal sealed class DashForm : Form
         {
             currentLevel.StartMode = (PlayerMode)(((int)currentLevel.StartMode + 1) % Enum.GetValues<PlayerMode>().Length);
             currentLevel.StartY = currentLevel.StartMode is PlayerMode.Cube or PlayerMode.Spider ? GroundY - PlayerSize : 400;
+            AutoSaveLevel();
             return;
         }
-        if (id == "EditorLengthDown") { currentLevel.Length = Math.Max(1800, currentLevel.Length - 1000); editorScroll = Math.Min(editorScroll, Math.Max(0, currentLevel.Length - EditorCanvas.Width / EditorScaleX)); return; }
-        if (id == "EditorLengthUp") { currentLevel.Length = Math.Min(30000, currentLevel.Length + 1000); return; }
+        if (id == "EditorLengthDown") { currentLevel.Length = Math.Max(1800, currentLevel.Length - 1000); editorScroll = Math.Min(editorScroll, Math.Max(0, currentLevel.Length - EditorCanvas.Width / EditorScaleX)); AutoSaveLevel(); return; }
+        if (id == "EditorLengthUp") { currentLevel.Length = Math.Min(30000, currentLevel.Length + 1000); AutoSaveLevel(); return; }
         if (id.StartsWith("Tool", StringComparison.Ordinal) && Enum.TryParse(id[4..], out EditorTool tool)) { editorTool = tool; return; }
         if (id.StartsWith("PlayLevel", StringComparison.Ordinal) && int.TryParse(id[9..], out int playIndex) && playIndex < levels.Count)
         {
@@ -1036,7 +1159,19 @@ internal sealed class DashForm : Form
         {
             LevelEntry entry = levels[editIndex];
             currentLevel = entry.Level.Clone(); currentPath = entry.Path; editingBuiltIn = entry.IsBuiltIn;
-            selectedObject = null; editorTool = EditorTool.Select; screen = AppScreen.Editor; return;
+            editorExitScreen = AppScreen.Levels; selectedObject = null; editorTool = EditorTool.Select; screen = AppScreen.Editor; return;
+        }
+        if ((id.StartsWith("MyEdit", StringComparison.Ordinal) || id.StartsWith("MyPlay", StringComparison.Ordinal)) &&
+            int.TryParse(id[6..], out int myIndex) && myIndex < levels.Count)
+        {
+            LevelEntry entry = levels[myIndex];
+            if (id.StartsWith("MyPlay", StringComparison.Ordinal)) StartLevel(entry.Level, entry.Path, false, false);
+            else
+            {
+                currentLevel = entry.Level.Clone(); currentPath = entry.Path; editingBuiltIn = false;
+                editorExitScreen = AppScreen.MyLevels; selectedObject = null; editorTool = EditorTool.Select; screen = AppScreen.Editor;
+            }
+            return;
         }
         if (id.StartsWith("Icon", StringComparison.Ordinal) && Enum.TryParse(id[4..], out IconStyle style))
         {
@@ -1095,7 +1230,7 @@ internal sealed class DashForm : Form
                 if (e.Button == MouseButtons.Right)
                 {
                     LevelObject? nearest = FindEditorObject(e.Location);
-                    if (nearest is not null) { currentLevel.Objects.Remove(nearest); if (ReferenceEquals(selectedObject, nearest)) selectedObject = null; }
+                    if (nearest is not null) { currentLevel.Objects.Remove(nearest); if (ReferenceEquals(selectedObject, nearest)) selectedObject = null; AutoSaveLevel(); }
                 }
                 else if (e.Button == MouseButtons.Left)
                 {
@@ -1121,7 +1256,7 @@ internal sealed class DashForm : Form
 
     private void HandleMouseUp(object? sender, MouseEventArgs e)
     {
-        if (screen == AppScreen.Editor) { draggingObject = false; return; }
+        if (screen == AppScreen.Editor) { bool moved = draggingObject; draggingObject = false; if (moved) AutoSaveLevel(); return; }
         if (e.Button == MouseButtons.Left) holding = false;
     }
 
@@ -1138,10 +1273,11 @@ internal sealed class DashForm : Form
 
     private void HandleMouseWheel(object? sender, MouseEventArgs e)
     {
-        if (screen == AppScreen.Levels)
+        if (screen is AppScreen.Levels or AppScreen.MyLevels)
         {
             int direction = e.Delta < 0 ? 1 : -1;
-            levelScroll = Math.Clamp(levelScroll + direction, 0, Math.Max(0, levels.Count - 3));
+            int count = screen == AppScreen.Levels ? levels.Count : UserLevelEntries().Length;
+            levelScroll = Math.Clamp(levelScroll + direction, 0, Math.Max(0, count - 3));
             Invalidate();
             return;
         }
@@ -1172,6 +1308,7 @@ internal sealed class DashForm : Form
         }
         currentLevel.Objects.Add(obj);
         selectedObject = obj;
+        AutoSaveLevel();
     }
 
     private static void SetPortal(LevelObject obj, PlayerMode mode)
@@ -1207,8 +1344,9 @@ internal sealed class DashForm : Form
         {
             if (e.KeyCode is Keys.Enter or Keys.Space) PlayMainLevel();
             else if (e.KeyCode == Keys.L) screen = AppScreen.Levels;
-            else if (e.KeyCode == Keys.E) BeginNewEditor();
-            else if (e.KeyCode == Keys.O) OpenLevel();
+            else if (e.KeyCode == Keys.E) BeginNewEditor(AppScreen.Home);
+            else if (e.KeyCode == Keys.Y) { LoadLevels(); levelScroll = 0; screen = AppScreen.MyLevels; }
+            else if (e.KeyCode == Keys.O) { editorExitScreen = AppScreen.Home; OpenLevel(); }
             else if (e.KeyCode == Keys.C) screen = AppScreen.Customize;
         }
         else if (screen == AppScreen.Levels)
@@ -1218,13 +1356,21 @@ internal sealed class DashForm : Form
             else if (e.KeyCode is Keys.Left or Keys.Up) levelScroll = Math.Max(0, levelScroll - 1);
             else if (e.KeyCode == Keys.Enter && levelScroll < levels.Count) { LevelEntry entry = levels[levelScroll]; StartLevel(entry.Level, entry.Path, entry.IsBuiltIn, false); }
         }
+        else if (screen == AppScreen.MyLevels)
+        {
+            LevelEntry[] mine = UserLevelEntries();
+            if (e.KeyCode == Keys.Escape) screen = AppScreen.Home;
+            else if (e.KeyCode is Keys.Right or Keys.Down) levelScroll = Math.Min(Math.Max(0, mine.Length - 3), levelScroll + 1);
+            else if (e.KeyCode is Keys.Left or Keys.Up) levelScroll = Math.Max(0, levelScroll - 1);
+            else if (e.KeyCode == Keys.Enter && levelScroll < mine.Length) StartLevel(mine[levelScroll].Level, mine[levelScroll].Path, false, false);
+        }
         else if (screen == AppScreen.Editor)
         {
             if (e.Control && e.KeyCode == Keys.S) SaveLevel();
             else if (e.Control && e.KeyCode == Keys.O) OpenLevel();
             else if (e.KeyCode == Keys.F5) StartLevel(currentLevel, currentPath, editingBuiltIn, true);
-            else if (e.KeyCode == Keys.Escape) { LoadLevels(); screen = AppScreen.Levels; }
-            else if (e.KeyCode == Keys.Delete && selectedObject is not null) { currentLevel.Objects.Remove(selectedObject); selectedObject = null; }
+            else if (e.KeyCode == Keys.Escape) { LoadLevels(); screen = editorExitScreen; }
+            else if (e.KeyCode == Keys.Delete && selectedObject is not null) { currentLevel.Objects.Remove(selectedObject); selectedObject = null; AutoSaveLevel(); }
             else if (e.KeyCode == Keys.Left) editorScroll = Math.Max(0, editorScroll - 150);
             else if (e.KeyCode == Keys.Right) editorScroll = Math.Min(Math.Max(0, currentLevel.Length - EditorCanvas.Width / EditorScaleX), editorScroll + 150);
             else if (e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D9) editorTool = (EditorTool)((int)e.KeyCode - (int)Keys.D1);
