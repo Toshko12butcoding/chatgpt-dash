@@ -2,7 +2,7 @@ name: Build and publish ChatGPT Dash
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
 
 permissions:
   contents: write
@@ -35,9 +35,10 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $project = [xml](Get-Content .\WaveShift.csproj -Raw)
+          $env:RELEASE_TAG = 'v' + $project.Project.PropertyGroup.Version
           gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY 2>$null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:RELEASE_TAG .\dist\ChatGPTDash.exe .\dist\ChatGPTDash-Main-Levels.zip --clobber --repo $env:GITHUB_REPOSITORY
