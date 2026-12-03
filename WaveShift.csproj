@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>ChatGPTDash</AssemblyName>
     <RootNamespace>ChatGPTDash</RootNamespace>
-    <Version>2.0.2</Version>
+    <Version>1.0.2</Version>
     <Authors>ChatGPT Dash</Authors>
     <Description>A rhythm platformer with a playable level editor.</Description>
   </PropertyGroup>
